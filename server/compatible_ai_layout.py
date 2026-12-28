@@ -7,6 +7,7 @@ import cv2
 import numpy as np
 
 from . import compatible_omr as omr
+from scan_core import omr_v4
 from .ai_question_units import check_subjective_unit_overlap, major_subjective_label, subjective_unit_range
 from .compatible_templates import (
     _anchor_exclusions, _boxes_overlap, ensure_distinctive_anchor, prep_dimensions,
@@ -114,6 +115,74 @@ def _points(value, label):
     return value
 
 
+def _parse_scoring_points(raw, total_points, label):
+    if raw is None:
+        return None
+    if not isinstance(raw, list) or not 1 <= len(raw) <= 50:
+        raise ValueError(f'{label}得分点须为 1 至 50 项')
+    cleaned = []
+    seen_ids = set()
+    seen_labels = set()
+    total_cents = 0
+    for idx, sp in enumerate(raw, 1):
+        if not isinstance(sp, dict):
+            raise ValueError(f'{label}第 {idx} 个得分点配置无效')
+        sp_id = str(sp.get('id') or '').strip() or str(uuid4())
+        sp_label = str(sp.get('label') or '').strip()
+        if not 1 <= len(sp_id) <= 64 or sp_id in seen_ids:
+            raise ValueError(f'{label}第 {idx} 个得分点编号无效或重复')
+        if not 1 <= len(sp_label) <= 64 or any(ord(c) < 32 for c in sp_label) or sp_label in seen_labels:
+            raise ValueError(f'{label}得分点名称无效或重复')
+        max_pts = _points(sp.get('max_points'), f'{label}得分点「{sp_label}」')
+        if max_pts is None:
+            raise ValueError(f'{label}得分点「{sp_label}」须填写满分')
+        step_val = sp.get('step', 0.5)
+        _number(step_val, 0.01, 100.0, f'{label}得分点「{sp_label}」步长须为 0.01 至 100')
+        if round(step_val, 2) != step_val or round(max_pts * 100) % round(step_val * 100) != 0:
+            raise ValueError(f'{label}得分点「{sp_label}」满分须能被步长整除')
+        seen_ids.add(sp_id)
+        seen_labels.add(sp_label)
+        total_cents += round(max_pts * 100)
+        entry = {'id': sp_id, 'label': sp_label, 'max_points': max_pts}
+        if 'step' in sp:
+            entry['step'] = step_val
+        cleaned.append(entry)
+    if total_points is not None and total_cents != round(total_points * 100):
+        raise ValueError(f'{label}各得分点满分之和（{total_cents / 100:g}）须等于整题满分（{total_points:g}）')
+    return cleaned
+
+
+def _parse_positioning_markers(raw, dimensions):
+    width, height = dimensions
+    if not isinstance(raw, list) or len(raw) != 5:
+        raise ValueError('positioning_markers 须包含 TL、TR、BR、BL、OR 五个定位点')
+    converted = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise ValueError('定位点格式无效')
+        mid = str(item.get('id') or '').strip().upper()
+        if 'x_mm' in item and 'y_mm' in item:
+            x_mm, y_mm = item['x_mm'], item['y_mm']
+        elif 'x' in item and 'y' in item:
+            x_norm = _number(item['x'], 0, 1000, '定位点 x 须位于 0 至 1000')
+            y_norm = _number(item['y'], 0, 1000, '定位点 y 须位于 0 至 1000')
+            x_mm = round(x_norm * width / 1000.0, 2)
+            y_mm = round(y_norm * height / 1000.0, 2)
+        else:
+            raise ValueError('定位点须提供 x_mm/y_mm 或 norm1000 的 x/y')
+        converted.append({
+            'id': mid,
+            'x_mm': x_mm,
+            'y_mm': y_mm,
+            'role': 'orientation' if mid == 'OR' else 'corner',
+            **({'size_mm': item['size_mm']} if 'size_mm' in item else {}),
+        })
+    normalized = omr_v4.normalize_positioning_markers(converted, width, height)
+    if normalized is None:
+        raise ValueError('positioning_markers 须包含不重复的 TL/TR/BR/BL/OR 且位于纸面内')
+    return normalized
+
+
 def _boxes(raw, dimensions, label, *, minimum=0, maximum=MAX_REGIONS, size=1):
     if not isinstance(raw, list) or not minimum <= len(raw) <= maximum:
         raise ValueError(f'{label}数量须为 {minimum} 至 {maximum}')
@@ -176,6 +245,13 @@ def validate_page_layout(layout, paper, page, *, statistics=False, candidate_ena
         value['force'] = True
     if 'anchors' in layout:
         value['anchors'] = _boxes(layout['anchors'], dimensions, '定位区域', maximum=8)
+    if 'fiducial_mode' in layout and layout['fiducial_mode'] is not None:
+        raw_fm = str(layout['fiducial_mode']).strip().lower()
+        if raw_fm not in omr_v4.FIDUCIAL_MODES:
+            raise ValueError('fiducial_mode 须为 anchors、simple_5pt 或 v4')
+        value['fiducial_mode'] = raw_fm
+    if 'positioning_markers' in layout and layout['positioning_markers'] is not None:
+        value['positioning_markers'] = _parse_positioning_markers(layout['positioning_markers'], dimensions)
     raw_redact = layout.get('redact_regions')
     if raw_redact is None and 'identity_regions' in layout:
         raw_redact = layout.get('identity_regions')
@@ -265,6 +341,8 @@ def validate_page_layout(layout, paper, page, *, statistics=False, candidate_ena
                         row['range'] = span
                 boxes = _boxes(question.get('regions'), dimensions, label + '作答区', minimum=1)
                 row['regions'] = boxes
+                if question.get('scoring_points') is not None:
+                    row['scoring_points'] = _parse_scoring_points(question.get('scoring_points'), row['points'], label)
                 regions.extend((label, _mm_box(box, dimensions, label)) for box in boxes)
                 count += len(boxes)
             if count > MAX_REGIONS:
@@ -348,6 +426,8 @@ def _incoming_questions(layouts, dimensions, statistics=False, *, force=False):
                 if entry['points'] is not None and points != entry['points']:
                     raise ValueError(f'第 {number} 题在两面的满分不同，请核对后重试')
                 entry['points'] = points
+            if row.get('scoring_points'):
+                entry['scoring_points'] = row['scoring_points']
             entry['regions'].extend(regions)
     if not any_forced:
         for span in spans.values():
@@ -417,6 +497,7 @@ def draft_geometry_warnings(template):
     """Report conditions that can be completed in the ordinary draft editor."""
     pages = template['external_sheet']['pages']
     dimensions = _dimensions(template['paper'])
+    fid_mode = omr_v4.resolve_fiducial_mode(template)
     warnings = []
     if not template.get('questions'):
         warnings.append('待确认答题区域')
@@ -425,13 +506,18 @@ def draft_geometry_warnings(template):
     for page in range(1, template['sides'] + 1):
         face = pages.get(str(page), {})
         label = '正面' if page == 1 else '背面'
-        anchors = face.get('anchors', [])
-        if len(anchors) < 4:
-            warnings.append(f'{label}定位参照不足四个，请补充固定印刷参照')
-        elif not _anchor_spread(anchors, dimensions):
-            warnings.append(f'{label}定位参照需要分布到纸面四周')
-        elif not any(omr.distinctive(omr.patch_data(anchor)) for anchor in anchors):
-            warnings.append(f'{label}需要一处可辨别版式和方向的固定印刷参照')
+        if fid_mode == 'anchors':
+            anchors = face.get('anchors', [])
+            if len(anchors) < 4:
+                warnings.append(f'{label}定位参照不足四个，请补充固定印刷参照')
+            elif not _anchor_spread(anchors, dimensions):
+                warnings.append(f'{label}定位参照需要分布到纸面四周')
+            elif not any(omr.distinctive(omr.patch_data(anchor)) for anchor in anchors):
+                warnings.append(f'{label}需要一处可辨别版式和方向的固定印刷参照')
+        elif fid_mode == 'simple_5pt':
+            raw_markers = face.get('positioning_markers') or template['external_sheet'].get('positioning_markers') or template.get('positioning_markers')
+            if raw_markers is not None and omr_v4.normalize_positioning_markers(raw_markers, dimensions[0], dimensions[1]) is None:
+                warnings.append(f'{label}简单 5 点定位元数据无效，请核对 TL/TR/BR/BL/OR 坐标')
         if page == 1 and uses_candidate_number(template) and len(face.get('candidate', [])) != template.get('candidate_length', 9):
             warnings.append('正面考号区待标定')
         if template['external_sheet']['mode'] == 'blank' and str(page) not in template.get('background_assets', {}):
@@ -458,6 +544,13 @@ def build_draft(template, layouts: dict[int, dict], images: dict[int, bytes], *,
                  for page, layout in layouts.items()}
     dimensions = _dimensions(paper)
     result = deepcopy(template)
+    declared_mode = next((layout.get('fiducial_mode') for layout in validated.values() if layout.get('fiducial_mode')), None)
+    fid_mode = declared_mode or omr_v4.resolve_fiducial_mode(result)
+    if declared_mode or 'fiducial_mode' in result or result['external_sheet'].get('fiducial_mode'):
+        result['fiducial_mode'] = fid_mode
+        result['external_sheet']['fiducial_mode'] = fid_mode
+    if fid_mode in ('v4', 'simple_5pt') or int(result.get('layout_version', 4) or 4) >= 4:
+        result['layout_version'] = max(4, int(result.get('layout_version', 4) or 4))
     result['notice_template'] = 'none'
     result['auto_subjective_layout'] = False
     result['questions'] = _assemble_questions(
@@ -492,6 +585,17 @@ def build_draft(template, layouts: dict[int, dict], images: dict[int, bytes], *,
                 face['redact_regions'] = redact_boxes
             else:
                 face.pop('redact_regions', None)
+        if 'positioning_markers' in layout:
+            face['positioning_markers'] = layout['positioning_markers']
+            if page == 1 or 'positioning_markers' not in result:
+                result['positioning_markers'] = layout['positioning_markers']
+                result['external_sheet']['positioning_markers'] = layout['positioning_markers']
+        elif fid_mode == 'simple_5pt' and not face.get('positioning_markers'):
+            default_markers = omr_v4.simple_5pt_markers_mm(result, page)
+            face['positioning_markers'] = default_markers
+            if 'positioning_markers' not in result:
+                result['positioning_markers'] = default_markers
+                result['external_sheet']['positioning_markers'] = default_markers
         areas = [(f'第 {q["number"]} 题', box)
                  for q in result['questions'] for box in q.get('regions', []) if box['page'] == page]
         if face.get('candidate'):
@@ -499,7 +603,12 @@ def build_draft(template, layouts: dict[int, dict], images: dict[int, bytes], *,
         if face.get('absent'):
             areas.append(('缺考格', face['absent']))
         _check_regions(areas)
-        face['anchors'] = _anchors(images[page], layout.get('anchors', ()), [box for _, box in areas], dimensions)
+        if fid_mode == 'anchors':
+            face['anchors'] = _anchors(images[page], layout.get('anchors', ()), [box for _, box in areas], dimensions)
+        elif layout.get('anchors'):
+            face['anchors'] = _anchors(images[page], layout.get('anchors', ()), [box for _, box in areas], dimensions)
+        else:
+            face.setdefault('anchors', [])
     ready = not draft_geometry_warnings(result)
     errors = issues(result, complete=ready, require_answers=False)
     if not ready:

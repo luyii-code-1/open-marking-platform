@@ -54,6 +54,7 @@ export function ArchiveManager({projectId}: {projectId?: string}) {
 	const projects = useResource<Row[]>('/projects', []);
 	const archives = useResource<Row[]>('/archives', []);
 	const [selectedProject, setSelectedProject] = useState(() => projectId || readExamContext().projectId || '');
+	const [showArchived, setShowArchived] = useState(false);
 	const project = projectId || selectedProject;
 	const [plan, setPlan] = useState<Row | null>(null);
 	const [outcome, setOutcome] = useState<any>(null);
@@ -71,7 +72,10 @@ export function ArchiveManager({projectId}: {projectId?: string}) {
 			archives.data.filter(a => a.project_deleted).map(a => [a.project_id, {id: a.project_id, name: `${a.project_name || a.project_id}（已删除）`}]),
 		).values(),
 	];
-	const projectOptions = [...projects.data, ...deletedProjects.filter(p => !projects.data.some(active => active.id === p.id))];
+	const archivedProjectIds = new Set(projects.data.filter(p => p.exam_status === 'archived').map(p => String(p.id)));
+	const hasArchivedProjects = archivedProjectIds.size > 0;
+	const selectableActiveProjects = projectId || showArchived ? projects.data : projects.data.filter(p => !archivedProjectIds.has(String(p.id)));
+	const projectOptions = [...selectableActiveProjects, ...deletedProjects.filter(p => !projects.data.some(active => active.id === p.id))];
 	const projectExists = projectOptions.some(p => p.id === project);
 	const effectiveProject = projectId ? project : projects.loaded && archives.loaded ? (projectExists ? project : '') : '';
 	const projectDeleted = archives.data.some(a => a.project_id === effectiveProject && a.project_deleted);
@@ -140,9 +144,9 @@ export function ArchiveManager({projectId}: {projectId?: string}) {
 		}
 	}, [jobs.finished]);
 
-	const scoped = archives.data.filter(a => !effectiveProject || a.project_id === effectiveProject).sort((a, b) => b.created_at - a.created_at);
+	const scoped = archives.data.filter(a => effectiveProject ? a.project_id === effectiveProject : (projectId || showArchived || a.project_deleted || !archivedProjectIds.has(String(a.project_id)))).sort((a, b) => b.created_at - a.created_at);
 	const projectName = (id: string) =>
-		projectOptions.find(p => p.id === id)?.name || archives.data.find(a => a.project_id === id)?.project_name || id;
+		projects.data.find(p => p.id === id)?.name || deletedProjects.find(p => p.id === id)?.name || archives.data.find(a => a.project_id === id)?.project_name || id;
 
 	async function enqueue(key: string, path: string, body?: unknown) {
 		await action.run(key, async () => {
@@ -251,18 +255,38 @@ export function ArchiveManager({projectId}: {projectId?: string}) {
 
 					<Space wrap align='center'>
 						{!projectId && (
-							<Select
-								aria-label='选择考试项目'
-								allowClear
-								showSearch
-								optionFilterProp='label'
-								style={{width: 280, maxWidth: '100%'}}
-								placeholder='选择考试项目'
-								disabled={busy}
-								value={effectiveProject || undefined}
-								onChange={v => setProject(v || '')}
-								options={projectOptions.map(p => ({label: p.name, value: p.id}))}
-							/>
+							<>
+								<Select
+									aria-label='选择考试项目'
+									allowClear
+									showSearch
+									optionFilterProp='label'
+									style={{width: 280, maxWidth: '100%'}}
+									placeholder='选择考试项目'
+									disabled={busy}
+									value={effectiveProject || undefined}
+									onChange={v => setProject(v || '')}
+									options={projectOptions.map(p => ({
+										label: archivedProjectIds.has(String(p.id)) ? `${p.name}（已归档）` : p.name,
+										value: p.id,
+									}))}
+								/>
+								{(hasArchivedProjects || showArchived) && (
+									<Checkbox
+										checked={showArchived}
+										disabled={busy}
+										onChange={e => {
+											const next = e.target.checked;
+											setShowArchived(next);
+											if (!next && selectedProject && archivedProjectIds.has(selectedProject)) {
+												setSelectedProject('');
+											}
+										}}
+									>
+										显示已归档
+									</Checkbox>
+								)}
+							</>
 						)}
 						{!projectDeleted && (
 							<>

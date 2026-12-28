@@ -134,7 +134,7 @@ def test_version_settings_validation_and_stamp_text():
         {'pdf_stamp_prefix': '高三一模'},
         {'status_label': '正式版 R2', 'version_number': 4, 'code': 'ABCDEF12', 'exported_at': 1765814400},
     )
-    assert text.startswith('高三一模 · 版次标识：正式版 R2 · V4 · #ABCDEF12 · ')
+    assert text == '高三一模-r2v4-abcdef12'
 
 
 def test_snapshot_export_milestone_dedupe_and_auto_cap(monkeypatch):
@@ -181,7 +181,12 @@ def test_snapshot_export_milestone_dedupe_and_auto_cap(monkeypatch):
     actor = {'id': 'admin-1', 'name': '管理员'}
     tpl = _sample_template()
 
-    # Export twice without changes -> reuses the same export_pdf snapshot and code.
+    # Dual-track model: exporting PDF updates export_count in-place on the matching commit
+    # without creating separate export_pdf commits.
+    base_snap = create_snapshot(
+        fake, scope='template', target_id=target_id, group_id=tpl['group_id'],
+        definition=tpl, trigger='save', actor=actor, dedupe=False,
+    )
     stamp1 = record_pdf_export_snapshot(
         fake, scope='template', target_id=target_id, group_id=tpl['group_id'],
         definition=tpl, status_label='正式版 R2', actor=actor, record_snapshot=True,
@@ -190,10 +195,12 @@ def test_snapshot_export_milestone_dedupe_and_auto_cap(monkeypatch):
         fake, scope='template', target_id=target_id, group_id=tpl['group_id'],
         definition=tpl, status_label='正式版 R2', actor=actor, record_snapshot=True,
     )
-    assert stamp1['snapshot_id'] == stamp2['snapshot_id']
-    assert stamp1['code'] == stamp2['code'] == version_code_for_id(stamp1['snapshot_id'])
+    assert stamp1['snapshot_id'] == base_snap['id']
+    assert stamp2['snapshot_id'] == base_snap['id']
+    assert stamp1['code'] == stamp2['code'] == version_code_for_id(base_snap['id'])
+    assert stamp2['export_count'] == 2
 
-    # Create 12 distinct auto 'save' snapshots -> capped at 10, while export_pdf milestone stays intact.
+    # Create 12 distinct auto 'save' snapshots -> capped at 10 while release milestones remain protected.
     for i in range(12):
         mod = {**tpl, 'name': f'草稿修改-{i}'}
         create_snapshot(
@@ -205,5 +212,4 @@ def test_snapshot_export_milestone_dedupe_and_auto_cap(monkeypatch):
     save_snaps = [s for s in snaps if s['trigger'] == 'save']
     export_snaps = [s for s in snaps if s['trigger'] == 'export_pdf']
     assert len(save_snaps) == 10
-    assert len(export_snaps) == 1
-    assert export_snaps[0]['id'] == stamp1['snapshot_id']
+    assert len(export_snaps) == 0

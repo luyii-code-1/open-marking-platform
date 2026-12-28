@@ -8,10 +8,125 @@ from .geometry import dimensions, panels
 
 V4_LAYOUT_VERSION = 4
 V4_ENGINE_VERSION = 'omp-omr-4'
+FIDUCIAL_MODES = ('v4', 'simple_5pt', 'anchors')
+SIMPLE_5PT_IDS = ('TL', 'TR', 'BR', 'BL', 'OR')
+DEFAULT_MARKER_SIZE_MM = 4.5
 
 
 def is_v4(template: dict | None) -> bool:
     return bool(template and int(template.get('layout_version', 2) or 2) >= V4_LAYOUT_VERSION)
+
+
+def resolve_fiducial_mode(template: dict | None) -> str:
+    """Resolve positioning mode from card metadata: 'v4' | 'simple_5pt' | 'anchors'."""
+    if not isinstance(template, dict):
+        return 'v4'
+    external = template.get('external_sheet') if isinstance(template.get('external_sheet'), dict) else None
+    candidates = [template.get('fiducial_mode')]
+    if external is not None:
+        candidates.extend([external.get('fiducial_mode'), external.get('positioning_mode')])
+    for raw in candidates:
+        if isinstance(raw, str):
+            val = raw.strip().lower()
+            if val in FIDUCIAL_MODES:
+                return val
+    if external is not None:
+        return 'anchors'
+    return 'v4'
+
+
+def default_simple_5pt_markers_mm(template: dict | None) -> list[dict]:
+    """Default 5-point positioning layout: 4 corners + 1 asymmetric right-upper orientation square."""
+    w, h = dimensions(template or {'paper': 'A4'})
+    return [
+        {'id': 'TL', 'x_mm': 7.0, 'y_mm': 7.0, 'role': 'corner', 'size_mm': DEFAULT_MARKER_SIZE_MM},
+        {'id': 'TR', 'x_mm': round(w - 7.0, 2), 'y_mm': 7.0, 'role': 'corner', 'size_mm': DEFAULT_MARKER_SIZE_MM},
+        {'id': 'BR', 'x_mm': round(w - 7.0, 2), 'y_mm': round(h - 7.0, 2), 'role': 'corner', 'size_mm': DEFAULT_MARKER_SIZE_MM},
+        {'id': 'BL', 'x_mm': 7.0, 'y_mm': round(h - 7.0, 2), 'role': 'corner', 'size_mm': DEFAULT_MARKER_SIZE_MM},
+        {'id': 'OR', 'x_mm': round(w - 7.0, 2), 'y_mm': 42.0, 'role': 'orientation', 'size_mm': DEFAULT_MARKER_SIZE_MM},
+    ]
+
+
+def normalize_positioning_markers(raw_markers, width_mm: float, height_mm: float) -> list[dict] | None:
+    """Validate and normalize a 5-point marker list in millimetres, ordered TL, TR, BR, BL, OR."""
+    if not isinstance(raw_markers, list) or len(raw_markers) != 5:
+        return None
+    by_id: dict[str, dict] = {}
+    for item in raw_markers:
+        if not isinstance(item, dict):
+            return None
+        mid = str(item.get('id') or '').strip().upper()
+        if mid not in SIMPLE_5PT_IDS or mid in by_id:
+            return None
+        x_val = item.get('x_mm')
+        y_val = item.get('y_mm')
+        if type(x_val) not in (int, float) or type(y_val) not in (int, float):
+            return None
+        x_mm, y_mm = float(x_val), float(y_val)
+        if not (math.isfinite(x_mm) and math.isfinite(y_mm)):
+            return None
+        if not (0.5 <= x_mm <= width_mm - 0.5 and 0.5 <= y_mm <= height_mm - 0.5):
+            return None
+        size_raw = item.get('size_mm', DEFAULT_MARKER_SIZE_MM)
+        if type(size_raw) not in (int, float) or not math.isfinite(float(size_raw)):
+            size_mm = DEFAULT_MARKER_SIZE_MM
+        else:
+            size_mm = float(size_raw)
+            if not (2.0 <= size_mm <= 12.0):
+                return None
+        role = 'orientation' if mid == 'OR' else 'corner'
+        by_id[mid] = {
+            'id': mid,
+            'x_mm': round(x_mm, 2),
+            'y_mm': round(y_mm, 2),
+            'role': role,
+            'size_mm': round(size_mm, 2),
+        }
+    if len(by_id) != 5:
+        return None
+    return [by_id[mid] for mid in SIMPLE_5PT_IDS]
+
+
+def simple_5pt_markers_mm(template: dict | None, page: int = 1) -> list[dict]:
+    """Return 5-point positioning markers in mm for the given page, falling back to the standard default."""
+    tpl = template if isinstance(template, dict) else {'paper': 'A4'}
+    w, h = dimensions(tpl)
+    external = tpl.get('external_sheet') if isinstance(tpl.get('external_sheet'), dict) else None
+    sources = []
+    if external is not None:
+        pages = external.get('pages') if isinstance(external.get('pages'), dict) else None
+        page_def = pages.get(str(page)) if pages and isinstance(pages.get(str(page)), dict) else None
+        if page_def is not None:
+            sources.append(page_def.get('positioning_markers'))
+        sources.append(external.get('positioning_markers'))
+    sources.append(tpl.get('positioning_markers'))
+    for raw in sources:
+        normalized = normalize_positioning_markers(raw, w, h)
+        if normalized is not None:
+            return normalized
+    return default_simple_5pt_markers_mm(tpl)
+
+
+def draw_simple_5pt_marks(canvas, template: dict, page: int = 1):
+    """Draw 5 solid positioning squares (default 4.5x4.5mm) at metadata coordinates."""
+    from reportlab.lib.units import mm
+
+    _, h = dimensions(template)
+    canvas.saveState()
+    canvas.setFillGray(0)
+    canvas.setStrokeGray(0)
+    for marker in simple_5pt_markers_mm(template, page):
+        size = float(marker.get('size_mm', DEFAULT_MARKER_SIZE_MM))
+        half = size / 2.0
+        canvas.rect(
+            (marker['x_mm'] - half) * mm,
+            (h - marker['y_mm'] - half) * mm,
+            size * mm,
+            size * mm,
+            fill=1,
+            stroke=0,
+        )
+    canvas.restoreState()
 
 
 def template_fingerprint(template: dict | None) -> int:
@@ -395,53 +510,71 @@ def _decode_code_bars(gray_norm: np.ndarray, template: dict) -> dict:
     top_coords = [(sx, sy) for sx, sy, role in top_timing_track_mm(template) if role.startswith('code_')]
     bot_coords = [(bx, by) for bx, by, bit_idx in bottom_code_bar_mm(template) if bit_idx is not None]
 
-    # 1. Exact direct decode (top first, then bottom)
+    # Sample both bars upfront so OSD always exposes lightweight top/bottom/fused 20-bit vectors.
     top_bits, top_confs = _sample_bit_series(gray_norm, top_coords, 1.35, 0.95)
-    top_decoded = decode_page_bits(top_bits)
-    if top_decoded is not None:
-        return {'source': 'top', 'crc_ok': True, 'bits': top_bits, 'decoded': top_decoded}
-
     bot_bits, bot_confs = _sample_bit_series(gray_norm, bot_coords, 0.85, 0.72)
-    bot_decoded = decode_page_bits(bot_bits)
-    if bot_decoded is not None:
-        return {'source': 'bottom', 'crc_ok': True, 'bits': bot_bits, 'decoded': bot_decoded}
-
-    # 2. Per-bit soft-confidence fusion across top + bottom bars (handles disjoint partial occlusion on both bars)
     if len(top_bits) == 20 and len(bot_bits) == 20:
         fused_bits = [top_bits[i] if top_confs[i] >= bot_confs[i] else bot_bits[i] for i in range(20)]
         fused_confs = [max(top_confs[i], bot_confs[i]) for i in range(20)]
+    else:
+        fused_bits = list(top_bits)
+        fused_confs = list(top_confs)
+
+    def _pack(source: str, crc_ok: bool, bits: list[int], decoded: dict | None,
+              tb: list[int] = top_bits, bb: list[int] = bot_bits, fb: list[int] = fused_bits) -> dict:
+        return {
+            'source': source,
+            'crc_ok': crc_ok,
+            'bits': bits,
+            'decoded': decoded,
+            'top_bits': tb,
+            'bottom_bits': bb,
+            'fused_bits': fb,
+        }
+
+    # 1. Exact direct decode (top first, then bottom)
+    top_decoded = decode_page_bits(top_bits)
+    if top_decoded is not None:
+        return _pack('top', True, top_bits, top_decoded)
+
+    bot_decoded = decode_page_bits(bot_bits)
+    if bot_decoded is not None:
+        return _pack('bottom', True, bot_bits, bot_decoded)
+
+    # 2. Per-bit soft-confidence fusion across top + bottom bars (handles disjoint partial occlusion on both bars)
+    if len(top_bits) == 20 and len(bot_bits) == 20:
         fused_decoded = decode_page_bits(fused_bits)
         if fused_decoded is not None:
-            return {'source': 'fused', 'crc_ok': True, 'bits': fused_bits, 'decoded': fused_decoded}
+            return _pack('fused', True, fused_bits, fused_decoded)
         repaired_fused = _try_single_bit_repair(fused_bits, fused_confs)
         if repaired_fused is not None:
-            return {'source': 'fused_ecc', 'crc_ok': True, 'bits': repaired_fused[0], 'decoded': repaired_fused[1]}
+            return _pack('fused_ecc', True, repaired_fused[0], repaired_fused[1], fb=repaired_fused[0])
 
     # 3. Single-bit ECC on top or bottom individually
     repaired_top = _try_single_bit_repair(top_bits, top_confs)
     if repaired_top is not None:
-        return {'source': 'top_ecc', 'crc_ok': True, 'bits': repaired_top[0], 'decoded': repaired_top[1]}
+        return _pack('top_ecc', True, repaired_top[0], repaired_top[1], tb=repaired_top[0])
     repaired_bot = _try_single_bit_repair(bot_bits, bot_confs)
     if repaired_bot is not None:
-        return {'source': 'bottom_ecc', 'crc_ok': True, 'bits': repaired_bot[0], 'decoded': repaired_bot[1]}
+        return _pack('bottom_ecc', True, repaired_bot[0], repaired_bot[1], bb=repaired_bot[0])
 
     # 4. Micro-shift resampling to tolerate slight localized paper stretch/warp
     for dx, dy in ((0.5, 0.0), (-0.5, 0.0), (0.0, 0.45), (0.0, -0.45)):
         tb, tc = _sample_bit_series(gray_norm, top_coords, 1.35, 0.95, dx, dy)
+        bb, bc = _sample_bit_series(gray_norm, bot_coords, 0.85, 0.72, dx, dy)
+        fb = [tb[i] if tc[i] >= bc[i] else bb[i] for i in range(20)] if len(tb) == 20 and len(bb) == 20 else list(tb)
         td = decode_page_bits(tb)
         if td is not None:
-            return {'source': 'top_shift', 'crc_ok': True, 'bits': tb, 'decoded': td}
-        bb, bc = _sample_bit_series(gray_norm, bot_coords, 0.85, 0.72, dx, dy)
+            return _pack('top_shift', True, tb, td, tb=tb, bb=bb, fb=fb)
         bd = decode_page_bits(bb)
         if bd is not None:
-            return {'source': 'bottom_shift', 'crc_ok': True, 'bits': bb, 'decoded': bd}
+            return _pack('bottom_shift', True, bb, bd, tb=tb, bb=bb, fb=fb)
         if len(tb) == 20 and len(bb) == 20:
-            fb = [tb[i] if tc[i] >= bc[i] else bb[i] for i in range(20)]
             fd = decode_page_bits(fb)
             if fd is not None:
-                return {'source': 'fused_shift', 'crc_ok': True, 'bits': fb, 'decoded': fd}
+                return _pack('fused_shift', True, fb, fd, tb=tb, bb=bb, fb=fb)
 
-    return {'source': 'none', 'crc_ok': False, 'bits': top_bits, 'decoded': None}
+    return _pack('none', False, top_bits, None)
 
 
 def _estimate_skew_deg(H: np.ndarray) -> float:
@@ -551,14 +684,17 @@ def normalize_v4_scan(image: np.ndarray, template: dict, expected_side: str | No
     # 4. Build OSD diagnostics payload
     fids_osd = []
     for fid_id, fx, fy in expected_fids:
+        is_corner = fx in (7.0, width_mm - 7.0) and fy in (7.0, height_mm - 5.5)
+        role = 'corner' if is_corner else 'side'
         if fid_id in best_status:
             st, err = best_status[fid_id]
-            fids_osd.append({'id': fid_id, 'x_mm': fx, 'y_mm': fy, 'status': st, 'error_mm': err})
+            fids_osd.append({'id': fid_id, 'x_mm': fx, 'y_mm': fy, 'role': role, 'status': st, 'error_mm': err})
         else:
-            fids_osd.append({'id': fid_id, 'x_mm': fx, 'y_mm': fy, 'status': 'recovered', 'error_mm': None})
+            fids_osd.append({'id': fid_id, 'x_mm': fx, 'y_mm': fy, 'role': role, 'status': 'recovered', 'error_mm': None})
 
     osd = {
         'version': V4_LAYOUT_VERSION,
+        'positioning_mode': 'v4',
         'paper': paper,
         'sides': sides,
         'expected_side': expected_side,
@@ -574,6 +710,9 @@ def normalize_v4_scan(image: np.ndarray, template: dict, expected_side: str | No
             'crc_ok': bool(best_code and best_code['crc_ok']),
             'decoded': decoded,
             'expected_fingerprint': expected_fp,
+            'top_bits': best_code.get('top_bits', []) if best_code else [],
+            'bottom_bits': best_code.get('bottom_bits', []) if best_code else [],
+            'fused_bits': best_code.get('fused_bits', []) if best_code else [],
         },
     }
     return best_norm, osd

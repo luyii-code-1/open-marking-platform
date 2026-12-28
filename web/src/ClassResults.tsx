@@ -2,6 +2,7 @@ import {UnpublishedResultsNotice} from './UnpublishedResultsNotice';
 import {useEffect, useRef, useState} from 'react';
 import {
 	Alert,
+	Checkbox,
 	Drawer,
 	Empty,
 	Input,
@@ -174,6 +175,7 @@ export function ClassResults({admin, projectId, groupId, initialProject, refresh
 	const catalog = useResource<{projects: Row[]}>('/analysis/class-catalog', {projects: []});
 	const schoolTags = useResource<Row[]>('/tags?category=school', []);
 	const [schoolFilter, setSchoolFilter] = useState('');
+	const [showArchived, setShowArchived] = useState(false);
 	const [localScope, setLocalScope] = useState<LessonScope>({project: initialProject});
 	const [managing, setManaging] = useState(false);
 	const {project: choice, cls: classId = '', card: cardId} = scope ?? localScope;
@@ -189,9 +191,11 @@ export function ClassResults({admin, projectId, groupId, initialProject, refresh
 		}
 	}, [refreshKey]);
 	const allProjects = catalog.data.projects;
+	const hasArchived = allProjects.some(p => p.exam_status === 'archived');
 	const schoolOptions = [...new Set([...schoolTags.data.filter(t => t.category === 'school').map(t => String(t.name)), ...allProjects.flatMap(p => Array.isArray(p.school_tags) ? p.school_tags.map(String) : [])].filter(Boolean))].sort().map(s => ({value: s, label: s}));
-	const projects = schoolFilter ? allProjects.filter(p => (Array.isArray(p.school_tags) && p.school_tags.includes(schoolFilter)) || (Array.isArray(p.classes) && p.classes.some((c: Row) => Array.isArray(c.schools) && c.schools.includes(schoolFilter)))) : allProjects;
-	const project = projectId ? allProjects.find(p => p.id === projectId) : groupId ? allProjects.find(p => p.cards.some((g: Row) => g.id === groupId)) : choice ? projects.find(p => p.id === choice) : projects[0];
+	const schoolProjects = schoolFilter ? allProjects.filter(p => (Array.isArray(p.school_tags) && p.school_tags.includes(schoolFilter)) || (Array.isArray(p.classes) && p.classes.some((c: Row) => Array.isArray(c.schools) && c.schools.includes(schoolFilter)))) : allProjects;
+	const projects = showArchived || projectId || groupId ? schoolProjects : schoolProjects.filter(p => p.exam_status !== 'archived' || p.id === choice);
+	const project = projectId ? allProjects.find(p => p.id === projectId) : groupId ? allProjects.find(p => p.cards.some((g: Row) => g.id === groupId)) : choice ? schoolProjects.find(p => p.id === choice) : projects[0];
 	const fixed = groupId ? project?.cards.find((c: Row) => c.id === groupId) : undefined;
 	const classes: Row[] = (project?.classes || []).filter((c: Row) => !groupId || fixed?.class_ids.includes(c.id));
 	const cls = classes.find(c => c.id === classId);
@@ -227,11 +231,24 @@ export function ClassResults({admin, projectId, groupId, initialProject, refresh
 				selectScope({});
 				setManaging(false);
 			}}/>}
-			{!projectId && !groupId && <Select aria-label='成绩考试' showSearch optionFilterProp='searchText' value={project?.id} placeholder='选择考试' options={projects.map(examOption)} onChange={id => {
+			{!projectId && !groupId && <Select aria-label='成绩考试' showSearch optionFilterProp='searchText' value={project?.id} placeholder='选择考试' options={projects.map(p => {
+				const base = examOption(p);
+				return p.exam_status === 'archived'
+					? {...base, label: <span style={{display: 'inline-flex', alignItems: 'center', gap: 6}}>{base.label}<Typography.Text type='secondary'>（已归档）</Typography.Text></span>}
+					: base;
+			})} onChange={id => {
 				selectScope({project: id});
 				setManaging(false);
 				onProjectChange?.(id);
 			}}/>}
+			{!projectId && !groupId && (hasArchived || showArchived) && <Checkbox checked={showArchived} onChange={e => {
+				const next = e.target.checked;
+				setShowArchived(next);
+				if (!next && choice && allProjects.find(p => p.id === choice)?.exam_status === 'archived') {
+					selectScope({});
+					setManaging(false);
+				}
+			}}>显示已归档</Checkbox>}
 			{cls && <><Button type='text' icon={<ArrowLeftOutlined/>} onClick={() => {
 				selectScope({project: project?.id, cls: card && !groupId ? cls.id : undefined});
 				setManaging(false);

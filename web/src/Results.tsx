@@ -2,6 +2,7 @@ import {loadPage} from './loadPage';
 import './results-workspace.css';
 
 const MobileClassResults = loadPage(() => import('./MobileClassResults'));
+import {useEffect, useState} from 'react';
 import {ArrowLeftOutlined} from '@ant-design/icons';
 import {Space, Tabs} from 'antd';
 import {CardWorkflow} from './CardWorkflow';
@@ -25,13 +26,19 @@ type ResultsProps = {
 };
 
 export function Results({admin, teacher, mobile, projectId, subjectId, gradeId, groupId, navigation}: ResultsProps) {
+	const [activeTab, setActiveTab] = useState(groupId ? 'gradebook' : 'overview');
+	useEffect(() => {
+		setActiveTab(groupId ? 'gradebook' : 'overview');
+	}, [projectId, groupId]);
+
 	if (projectId || groupId) {
 		return (
 			<Space direction='vertical' size={12} style={{width: '100%'}}>
 				{admin && groupId && <CardWorkflow groupId={groupId} />}
 				<Tabs
 					destroyOnHidden
-					defaultActiveKey={groupId ? 'gradebook' : 'overview'}
+					activeKey={activeTab}
+					onChange={setActiveTab}
 					items={[
 						{
 							key: 'gradebook',
@@ -46,7 +53,7 @@ export function Results({admin, teacher, mobile, projectId, subjectId, gradeId, 
 									<SingleSubjectOverview groupId={groupId} />
 								)
 								: (
-									<ExamScoreOverview projectId={projectId!} />
+									<ExamScoreOverview projectId={projectId!} onOpenAll={() => setActiveTab('gradebook')} />
 								),
 						},
 					]}
@@ -83,7 +90,20 @@ function GlobalResults({admin, teacher, navigation, mobile}: ResultsProps) {
 					window.location.hash = examResultsPath(id);
 				}} />
 				: view === 'export' || (view === 'details' && !teacher)
-					? <><a className='results-back' href={examResultsPath(projectId)}><ArrowLeftOutlined /> 返回{projectId ? '考试总览' : '考试列表'}</a><Gradebook key={projectId || 'all'} projectId={projectId} compact /></>
+					? (
+						<>
+							<div className='results-class-bar'>
+								<a className='results-back' style={{marginBottom: 0}} href={examResultsPath(projectId)}><ArrowLeftOutlined /> 返回{projectId ? '考试总览' : '考试列表'}</a>
+								{projectId && view === 'details' && (
+									<div className='results-view-switch' role='navigation' aria-label='全科查看方式'>
+										<a href={resultViewPath('details', projectId)} aria-current='page'>全范围全科明细</a>
+										<a href={resultViewPath('combined', projectId)}>按班全科总表</a>
+									</div>
+								)}
+							</div>
+							<Gradebook key={projectId || 'all'} projectId={projectId} compact />
+						</>
+					)
 					: <ExamResultsList key={projectId || 'list'} projectId={projectId} teacher={teacher} combined={view === 'combined'} groupId={location?.resultGroupId} classId={location?.resultClassId} averages={location?.resultAverages} />}
 	</section>;
 }

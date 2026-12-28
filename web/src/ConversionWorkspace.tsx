@@ -3,6 +3,7 @@ import {
 	Alert,
 	App,
 	Card,
+	Checkbox,
 	Form,
 	Segmented,
 	Space,
@@ -79,29 +80,48 @@ type CardConversionProps = {
 	gradeId?: string;
 };
 
-function useSchemeChoices(projectId?: string, subjectId?: string) {
+function useSchemeChoices(projectId?: string, subjectId?: string, includeArchived = false, keepSchemeId = '') {
 	const schemes = useResource<Row[]>('/score-conversions', []);
 	const projects = useResource<Row[]>('/projects', []);
-	const projectNames = useMemo(() => new Map(projects.data.map(p => [p.id, p.name])), [projects.data]);
+	const projectMap = useMemo(() => new Map(projects.data.map(p => [p.id, p])), [projects.data]);
+	const hasArchivedSchemes = useMemo(
+		() => schemes.data.some(s => s.project_id && s.project_id !== projectId && projectMap.get(s.project_id)?.exam_status === 'archived'),
+		[schemes.data, projectId, projectMap],
+	);
 	const records = useMemo<Row[]>(
 		() =>
 			[...schemes.data]
+				.filter(s => {
+					if (includeArchived || !s.project_id || s.project_id === projectId || s.id === keepSchemeId) {
+						return true;
+					}
+
+					return projectMap.get(s.project_id)?.exam_status !== 'archived';
+				})
 				.sort((a, b) => Number(b.subject_id === subjectId && !!subjectId) - Number(a.subject_id === subjectId && !!subjectId)
 					|| Number(b.project_id === projectId) - Number(a.project_id === projectId))
-				.map(s => ({
-					...s,
-					source_name: s.project_id ? projectNames.get(s.project_id) || '其他考试' : '通用模板',
-					subject_label: s.subject_name || '通用',
-				})),
-		[schemes.data, projectId, subjectId, projectNames],
+				.map(s => {
+					const proj = s.project_id ? projectMap.get(s.project_id) : undefined;
+					const baseName = s.project_id ? proj?.name || '其他考试' : '通用模板';
+					return {
+						...s,
+						source_name: proj?.exam_status === 'archived' ? `${baseName}（已归档）` : baseName,
+						subject_label: s.subject_name || '通用',
+					};
+				}),
+		[schemes.data, projectId, subjectId, projectMap, includeArchived, keepSchemeId],
 	);
-	return {schemes, projects, records};
+	return {
+		schemes, projects, records, hasArchivedSchemes,
+	};
 }
 
 export function CardConversionFields({projectId}: {projectId?: string}) {
 	const form = Form.useFormInstance();
 	const enabled = Boolean(Form.useWatch('conversion_enabled', form));
-	const {records} = useSchemeChoices(projectId);
+	const selectedId = String(Form.useWatch('conversion_id', form) || '');
+	const [showArchived, setShowArchived] = useState(false);
+	const {records, hasArchivedSchemes} = useSchemeChoices(projectId, undefined, showArchived, selectedId);
 
 	return (
 		<>
@@ -120,16 +140,23 @@ export function CardConversionFields({projectId}: {projectId?: string}) {
 			</Form.Item>
 			{enabled && (
 				<Form.Item name='conversion_id' label='赋分方案' rules={[{required: true, message: '请选择赋分方案'}]}>
-					<RecordSelect
-						title='赋分方案'
-						records={records}
-						label={row => `${row.name}（${row.source_name || '通用模板'}）`}
-						columns={[
-							{title: '方案名称', dataIndex: 'name'},
-							{title: '来源', dataIndex: 'source_name'},
-							{title: '科目', dataIndex: 'subject_label'},
-						]}
-					/>
+					<Space wrap align='center'>
+						<RecordSelect
+							title='赋分方案'
+							records={records}
+							label={row => `${row.name}（${row.source_name || '通用模板'}）`}
+							columns={[
+								{title: '方案名称', dataIndex: 'name'},
+								{title: '来源', dataIndex: 'source_name'},
+								{title: '科目', dataIndex: 'subject_label'},
+							]}
+						/>
+						{(hasArchivedSchemes || showArchived) && (
+							<Checkbox checked={showArchived} onChange={e => setShowArchived(e.target.checked)}>
+								含已归档来源
+							</Checkbox>
+						)}
+					</Space>
 				</Form.Item>
 			)}
 		</>
@@ -150,7 +177,7 @@ function AdminScopeConversion({
 		`/conversion-bindings?project_id=${projectId}`,
 		{project: {id: projectId}, subjects: [], groups: []},
 	);
-	const {schemes, projects, records} = useSchemeChoices(projectId, subjectId || (kind === 'subjects' ? targetId : undefined));
+	const [showArchivedSchemes, setShowArchivedSchemes] = useState(false);
 
 	const projectRow = data.data.project;
 	const subjectRow = kind === 'subjects' ? data.data.subjects.find(s => s.id === targetId) : undefined;
@@ -246,6 +273,12 @@ function AdminScopeConversion({
 	const [schemeId, setSchemeId] = useState(savedBinding.schemeId);
 	const [busy, setBusy] = useState(false);
 	const [deleteReturn, setDeleteReturn] = useState<ConversionDeleteReturnContext | null>(() => readConversionDeleteReturn());
+	const {schemes, projects, records, hasArchivedSchemes} = useSchemeChoices(
+		projectId,
+		subjectId || (kind === 'subjects' ? targetId : undefined),
+		showArchivedSchemes,
+		schemeId || savedBinding.effectiveId,
+	);
 	const {message} = App.useApp();
 
 	useEffect(() => {
@@ -435,19 +468,26 @@ function AdminScopeConversion({
 					{mode === 'override' && (
 						<div className='conversion-rule-field'>
 							<span className='conversion-rule-label'>赋分方案</span>
-							<RecordSelect
-								title='赋分方案'
-								records={records}
-								value={schemeId}
-								disabled={busy || locked || targetMissing}
-								label={row => `${row.name}（${row.source_name || '通用模板'}）`}
-								columns={[
-									{title: '方案名称', dataIndex: 'name'},
-									{title: '来源', dataIndex: 'source_name'},
-									{title: '科目', dataIndex: 'subject_label'},
-								]}
-								onChange={setSchemeId}
-							/>
+							<Space wrap align='center'>
+								<RecordSelect
+									title='赋分方案'
+									records={records}
+									value={schemeId}
+									disabled={busy || locked || targetMissing}
+									label={row => `${row.name}（${row.source_name || '通用模板'}）`}
+									columns={[
+										{title: '方案名称', dataIndex: 'name'},
+										{title: '来源', dataIndex: 'source_name'},
+										{title: '科目', dataIndex: 'subject_label'},
+									]}
+									onChange={setSchemeId}
+								/>
+								{(hasArchivedSchemes || showArchivedSchemes) && (
+									<Checkbox checked={showArchivedSchemes} disabled={busy || locked} onChange={e => setShowArchivedSchemes(e.target.checked)}>
+										含已归档来源
+									</Checkbox>
+								)}
+							</Space>
 						</div>
 					)}
 

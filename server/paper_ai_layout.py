@@ -8,6 +8,7 @@ from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
 
 from . import paper, sheet_style
+from scan_core import omr_v4
 from .ai_question_units import major_subjective_label, validate_subjective_units
 from .omr import dimensions, panels
 from .paper_fonts import FONT
@@ -97,6 +98,41 @@ def _answer_format(data, label):
     return item
 
 
+def _validate_scoring_points(raw, total_points, label):
+    if raw is None:
+        return None
+    if not isinstance(raw, list) or not 1 <= len(raw) <= 50:
+        raise ValueError(f'{label}得分点应为 1 至 50 项')
+    cleaned = []
+    seen_ids = set()
+    seen_labels = set()
+    sp_cents = 0
+    for idx, sp in enumerate(raw, 1):
+        if not isinstance(sp, dict):
+            raise ValueError(f'{label}第 {idx} 个得分点配置无效')
+        sp_id = str(sp.get('id') or '').strip() or str(uuid4())
+        sp_label = _plain(sp.get('label'), 64, f'{label}第 {idx} 个得分点名称')
+        if not 1 <= len(sp_id) <= 64 or sp_id in seen_ids or sp_label in seen_labels:
+            raise ValueError(f'{label}得分点编号或名称重复')
+        max_pts = _number(sp.get('max_points'), 0.01, 1000.0, f'{label}得分点「{sp_label}」满分')
+        if round(max_pts, 2) != max_pts:
+            raise ValueError(f'{label}得分点「{sp_label}」满分最多两位小数')
+        step_val = sp.get('step', 0.5)
+        _number(step_val, 0.01, 100.0, f'{label}得分点「{sp_label}」步长')
+        if round(step_val, 2) != step_val or round(max_pts * 100) % round(step_val * 100) != 0:
+            raise ValueError(f'{label}得分点「{sp_label}」满分须能被步长整除')
+        seen_ids.add(sp_id)
+        seen_labels.add(sp_label)
+        sp_cents += round(max_pts * 100)
+        entry = {'id': sp_id, 'label': sp_label, 'max_points': max_pts}
+        if 'step' in sp:
+            entry['step'] = step_val
+        cleaned.append(entry)
+    if total_points is not None and sp_cents != round(total_points * 100):
+        raise ValueError(f'{label}各得分点满分之和（{sp_cents / 100:g}）须等于本题满分（{total_points:g}）')
+    return cleaned
+
+
 def validate_paper_spec(body, *, statistics=False, require_subjective_units=False, force=False):
     """Keep only recognised exam facts and layout hints from the request."""
     if 'force' in body and type(body['force']) is not bool:
@@ -161,6 +197,8 @@ def validate_paper_spec(body, *, statistics=False, require_subjective_units=Fals
                     raise ValueError(f'{label}的小题标记请保持唯一')
             else:
                 item.update(_answer_format(question, label))
+            if question.get('scoring_points') is not None:
+                item['scoring_points'] = _validate_scoring_points(question.get('scoring_points'), points, label)
         else:
             options = question.get('options')
             item['options'] = None if options is None else _integer(options, 2, 26, label + '选项数')
@@ -208,6 +246,17 @@ def validate_paper_spec(body, *, statistics=False, require_subjective_units=Fals
         spec['notice_template'] = body['notice_template']
     if body.get('candidate_length') is not None:
         spec['candidate_length'] = _integer(body['candidate_length'], 1, 10, '准考证号位数')
+    if body.get('fiducial_mode') is not None:
+        raw_fm = str(body['fiducial_mode']).strip().lower()
+        if raw_fm not in ('v4', 'simple_5pt'):
+            raise ValueError('fiducial_mode 应为 v4 或 simple_5pt')
+        spec['fiducial_mode'] = raw_fm
+    if body.get('positioning_markers') is not None:
+        w_mm, h_mm = dimensions({'paper': spec.get('paper', 'A4')})
+        normalized_markers = omr_v4.normalize_positioning_markers(body['positioning_markers'], w_mm, h_mm)
+        if normalized_markers is None:
+            raise ValueError('positioning_markers 须包含纸面内的 TL/TR/BR/BL/OR 五个定位点')
+        spec['positioning_markers'] = normalized_markers
     if 'compact' in body:
         if type(body['compact']) is not bool:
             raise ValueError('compact 应为布尔值')
@@ -325,6 +374,8 @@ def _new_questions(template, spec, statistics):
             question['show_number'] = old.get('show_number', False)
             if 'label' in data:
                 question['print_label'] = data['label']
+            if data.get('scoring_points'):
+                question['scoring_points'] = deepcopy(data['scoring_points'])
         result.append((question, data))
     submitted = {item['number'] for item in spec['questions']}
     if any(q.get('answer') and q['number'] not in submitted for q in existing.values()):
@@ -684,9 +735,9 @@ def build_paper_draft(template, spec, *, figures=None):
                      'forbidden_regions': deepcopy(spec.get('forbidden_regions', [])),
                      'uniform_subjective': not statistics,
                      'layout_version': 4, 'auto_subjective_layout': not statistics}
-            for key in ('subtitle', 'font_size', 'leading', 'column_frame', 'notice_template', 'candidate_length'):
+            for key in ('subtitle', 'font_size', 'leading', 'column_frame', 'notice_template', 'candidate_length', 'fiducial_mode', 'positioning_markers'):
                 if key in spec:
-                    draft[key] = spec[key]
+                    draft[key] = deepcopy(spec[key])
             placed = deepcopy(proposed)
             if not _place(draft, placed, figures, compact=compact):
                 continue

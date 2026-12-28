@@ -368,12 +368,12 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
         subject_columns[subject['id']] = f"{subject['name']}（{TECH_SECTION_LABELS[section_key]}）" if section_key else subject['name']
         g_secs = group_sections_map.get(g['id'], [])
         sec_q_labels = {}
-        if not section_key and view == 'totals' and metric == 'raw' and g_secs and tpl:
+        if not section_key and view == 'totals' and g_secs and tpl:
             for sec in g_secs:
                 col_key = f"{subject['id']}:sec:{sec['key']}"
                 subject_section_columns.setdefault(subject['id'], [])
                 if all(item['key'] != col_key for item in subject_section_columns[subject['id']]):
-                    subject_section_columns[subject['id']].append({'key': col_key, 'label': f"{subject['name']}·{sec['label']}"})
+                    subject_section_columns[subject['id']].append({'key': col_key, 'label': sec['label'], 'subject_name': subject['name']})
                 sec_q_labels[col_key] = [question_label(item) for item in questions_for_section(tpl, sec['key'])]
         expanded = class_rows(rows, expand=True)
         for row in expanded:
@@ -442,18 +442,23 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
                     question_columns[key] = f"{subject['name']}-第{number}题"
                 student['_item_keys'].setdefault(subject['id'], set()).add(key)
                 student[key] = score
+    is_single_subject = len(subject_columns) == 1
     if view == 'totals':
         for sid, name in subject_columns.items():
             columns.append({'key': sid, 'label': name})
             for sec_col in subject_section_columns.get(sid, ()):
-                columns.append(sec_col)
-        columns += [{'key':'total','label':'总分'},{'key':'rank','label':'范围排名'}]
+                sec_label = sec_col['label'] if is_single_subject else f"{sec_col['subject_name']}·{sec_col['label']}"
+                columns.append({'key': sec_col['key'], 'label': sec_label})
+        if not is_single_subject:
+            columns.append({'key': 'total', 'label': '总分'})
+        columns.append({'key': 'rank', 'label': '范围排名'})
     else:
         ordered_q_keys = sorted(
             question_columns.keys(),
             key=lambda k: (k.split(':', 1)[0], question_sort_key(k.split(':', 1)[1] if ':' in k else k)),
         )
-        columns += [{'key':'total','label':'总分'},{'key':'rank','label':'范围排名'}]
+        total_label = next(iter(subject_columns.values())) if is_single_subject else '总分'
+        columns += [{'key': 'total', 'label': total_label}, {'key': 'rank', 'label': '范围排名'}]
         columns += [{'key':key, 'label':question_columns[key]} for key in ordered_q_keys]
     columns += [{'key':'status','label':'状态'},{'key':'note','label':'说明'}]
     output = []
@@ -680,7 +685,7 @@ def gradebook(project_id:str, subject_id:str='', grade_id:str='', group_id:str='
             ensure_ascii=False,
         )
         domains = _GRADEBOOK_SNAPSHOT_DOMAINS if read_snapshot else _GRADEBOOK_LIVE_DOMAINS
-        namespace = 'gradebook-paged-v4' if read_snapshot else 'gradebook-live-v4'
+        namespace = 'gradebook-paged-v5' if read_snapshot else 'gradebook-live-v5'
         base_data = cached_json(namespace, base_key, domains, 180, lambda: compute('', '', ''))
         data = _filter_cached_gradebook(base_data, student_ids, statuses, q)
     else:
@@ -690,7 +695,7 @@ def gradebook(project_id:str, subject_id:str='', grade_id:str='', group_id:str='
             ensure_ascii=False,
         )
         domains = _GRADEBOOK_SNAPSHOT_DOMAINS if read_snapshot else _GRADEBOOK_LIVE_DOMAINS
-        data = cached_json('gradebook-options-v4', opt_key, domains, 180, compute)
+        data = cached_json('gradebook-options-v5', opt_key, domains, 180, compute)
 
     if sort_by or sort_order:
         sorted_rows = _sort_gradebook_rows(data['rows'], data['columns'], sort_by, sort_order, view)

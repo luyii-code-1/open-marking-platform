@@ -6,8 +6,13 @@ import type {
 } from './api';
 import {same} from './draftSaver';
 import {mergeQuestions, mergeToSubjectiveGroup} from './mergeQuestions';
-import {questionAllNumbers, questionNumberStr} from './questionNumbers';
-import {resolveRegionConfig, syncSubjectiveQuestionHeights, uniformSubjectiveWidths} from './sheetRegions';
+import {
+	columnBounds,
+	resolveRegionConfig,
+	subjectiveHeaderHeightMm,
+	syncSubjectiveQuestionHeights,
+	uniformSubjectiveWidths,
+} from './sheetRegions';
 
 export type TextTarget = {kind: 'question' | 'note'; id: string; index: number};
 export type QuestionMetaPatch = {
@@ -172,9 +177,11 @@ export function applyQuestionMeta(sheet: Template, target: TextTarget, meta: Que
 
 	const qPatch: Partial<Question> = {};
 	const rPatch: Partial<Region> = {};
+	let fitLineHeight = false;
 	if (typeof meta.lines === 'number' && Number.isInteger(meta.lines) && meta.lines >= 1 && meta.lines <= 100 && !q.parts && !q.print_parts) {
 		rPatch.style = 'line';
 		rPatch.lines = meta.lines;
+		fitLineHeight = true;
 	}
 
 	if (typeof meta.points === 'number' && Number.isFinite(meta.points) && meta.points > 0 && !q.parts) {
@@ -189,43 +196,42 @@ export function applyQuestionMeta(sheet: Template, target: TextTarget, meta: Que
 		rPatch.show_number = meta.show_number;
 	}
 
-	if (Array.isArray(meta.group_items) && meta.group_items.length >= 2 && !q.parts && !q.print_parts) {
-		const usedByOthers = new Set(
-			sheet.questions
-				.filter(item => item.id !== q.id)
-				.flatMap(questionAllNumbers)
-				.map(questionNumberStr),
-		);
-		const proposedKeys = meta.group_items.map(it => questionNumberStr(it.number));
-		if (new Set(proposedKeys).size === proposedKeys.length && !proposedKeys.some(k => usedByOthers.has(k))) {
-			const cleaned = meta.group_items.map(it => ({
-				number: it.number,
-				points: Math.max(0.5, Math.round(Number(it.points) * 100) / 100),
-				...(it.label ? {label: it.label} : {}),
-			}));
-			qPatch.number = cleaned[0].number;
-			qPatch.group_mode = 'single_box';
-			qPatch.group_items = cleaned;
-			qPatch.points = Math.round(cleaned.reduce((s, it) => s + Math.round(it.points * 100), 0)) / 100;
-			if (typeof meta.show_number !== 'boolean') {
-				rPatch.show_number = false;
-			}
-		}
-	}
-
 	if (!Object.keys(qPatch).length && !Object.keys(rPatch).length) {
 		return;
 	}
 
 	let nextQ = {...q, ...qPatch};
 	if (Object.keys(rPatch).length && nextQ.regions[target.index]) {
+		const prevReg = nextQ.regions[target.index];
+		const prevCfg = resolveRegionConfig(q, prevReg, target.index);
 		nextQ = updateRegionConfig(nextQ, target.index, rPatch);
+		if (!fitLineHeight && ('show_number' in rPatch || 'note' in rPatch)) {
+			const nextReg = nextQ.regions[target.index];
+			const nextCfg = resolveRegionConfig(nextQ, nextReg, target.index);
+			const label = String(nextQ.print_label || nextQ.number || '');
+			const oldHeader = subjectiveHeaderHeightMm(prevCfg.show_number, label, prevCfg.note, prevReg.width);
+			const newHeader = subjectiveHeaderHeightMm(nextCfg.show_number, label, nextCfg.note, nextReg.width);
+			const deltaHeader = (newHeader.headerTopMm + newHeader.extraHeightMm) - (oldHeader.headerTopMm + oldHeader.extraHeightMm);
+			if (Math.abs(deltaHeader) > 0.001) {
+				const bounds = columnBounds(sheet, nextReg.page, nextReg.x + (nextReg.width / 2));
+				const maxH = Math.max(12, bounds.bottom - nextReg.y);
+				const nextH = Math.round(Math.max(12, Math.min(maxH, nextReg.height + deltaHeader)) * 1000) / 1000;
+				nextQ = {
+					...nextQ,
+					regions: nextQ.regions.map((r, i) => i === target.index ? {...r, height: nextH, min_height: nextH} : r),
+				};
+			}
+		}
 	} else if (Object.keys(rPatch).length) {
 		nextQ = {...nextQ, ...rPatch};
 	}
 
 	const updatedQuestions = sheet.questions.map(item => item === q ? nextQ : item);
-	const synced = syncSubjectiveQuestionHeights({...sheet, questions: updatedQuestions}, new Set([q.id]));
+	const synced = syncSubjectiveQuestionHeights(
+		{...sheet, questions: updatedQuestions},
+		new Set([q.id]),
+		fitLineHeight ? {fitLineHeight: true, fitRegionIndex: target.index} : undefined,
+	);
 	return {questions: synced.questions};
 }
 

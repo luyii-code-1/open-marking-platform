@@ -17,6 +17,24 @@ from server.template_snapshots import (
 from server.workflow import _batched_objects_by_field, compute_project_status_overview
 
 
+class _MemoryDbProxy:
+    def __init__(self, conn):
+        self._conn = conn
+
+    @property
+    def in_transaction(self):
+        return self._conn.in_transaction
+
+    def execute(self, sql, params=()):
+        return self._conn.execute(sql, params)
+
+    def commit(self):
+        return self._conn.commit()
+
+    def rollback(self):
+        return self._conn.rollback()
+
+
 def _memory_db():
     conn = sqlite3.connect(':memory:')
     conn.row_factory = sqlite3.Row
@@ -32,7 +50,7 @@ def _memory_db():
     conn.execute(
         'CREATE TABLE audit (id TEXT PRIMARY KEY, actor TEXT, action TEXT, object_id TEXT, body TEXT)'
     )
-    return conn
+    return _MemoryDbProxy(conn)
 
 
 def _insert_obj(db, kind: str, obj: dict):
@@ -204,23 +222,48 @@ def test_p2_1_auto_split_zero_lines_allowed_while_manual_zero_rejected():
 def test_p2_2_export_pdf_prepare_does_not_persist_on_render_failure():
     db = _memory_db()
     actor = {'id': 'u1', 'name': '管理员', 'username': 'admin'}
+    from server.template_snapshots import snapshot_digest
+    definition = {'name': '测试卡', 'questions': []}
+    base_id = '11111111-1111-4111-8111-111111111111'
+    _insert_obj(db, SNAPSHOT_KIND, {
+        'id': base_id,
+        'version_code': '11111111',
+        'parent_id': None,
+        'branch': 'draft',
+        'scope': 'teacher',
+        'target_id': 'tt1',
+        'group_id': None,
+        'version_number': 1,
+        'label': '自动保存',
+        'trigger': 'save',
+        'digest': snapshot_digest(definition),
+        'meta_digest': '',
+        'definition': definition,
+        'meta': {},
+        'actor_id': 'u1',
+        'actor_name': '管理员',
+        'created_at': 1.0,
+        'export_count': 0,
+    })
     prepared = prepare_pdf_export_snapshot(
         db,
         scope='teacher',
         target_id='tt1',
-        definition={'name': '测试卡', 'questions': []},
+        definition=definition,
         status_label='教师草稿',
         actor=actor,
         record_snapshot=True,
     )
-    # Before commit (e.g. if paper.pdf fails with 422), zero snapshots exist in DB.
-    assert list_snapshots(db, scope='teacher', target_id='tt1') == []
-    # After rendering succeeds, committing persists exactly one export_pdf snapshot.
+    # Before commit (e.g. if paper.pdf fails with 422), export_count stays 0 and no extra commit is created.
+    snaps_before = list_snapshots(db, scope='teacher', target_id='tt1')
+    assert len(snaps_before) == 1
+    assert snaps_before[0]['export_count'] == 0
+    # After rendering succeeds, committing increments export_count in-place without creating a new commit.
     committed = commit_pdf_export_snapshot(db, prepared, actor)
     snaps = list_snapshots(db, scope='teacher', target_id='tt1')
     assert len(snaps) == 1
-    assert snaps[0]['id'] == committed['snapshot_id']
-    assert snaps[0]['trigger'] == 'export_pdf'
+    assert snaps[0]['id'] == base_id == committed['snapshot_id']
+    assert snaps[0]['export_count'] == 1
 
 
 def test_prior_1_scoring_point_label_colliding_with_question_number_keeps_distinct_columns():

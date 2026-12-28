@@ -423,6 +423,7 @@ export function MobileStudentSheet({
 																							side={activePage.side}
 																							candidateNumber={meta.data?.candidate_number}
 																							selections={activePage.selections}
+																							absentMark={activePage.absent_mark ?? meta.data?.absent_mark ?? null}
 																						/>
 																					)}
 																				</div>

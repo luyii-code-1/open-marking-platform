@@ -200,6 +200,10 @@ export function ReviewAllocation({templateId, frozen, systemAdmin = false, onOpe
 		arbiters: string[] = Form.useWatch('arbitrator_ids', form) || [];
 	const teacherLabel = (u: Row) => u.name + '（' + u.username + '）';
 	const qById = useMemo(() => new Map(questions.map(q => [q.id, q])), [questions]);
+	const scoringModeLockedMap = useMemo(
+		() => new Map(summary.data.map(q => [q.question_id, Boolean(q.scoring_mode_locked)])),
+		[summary.data],
+	);
 	const cardAssignments = useMemo(
 		() => assignments.data.filter(a => a.template_id === templateId && assignmentQuestionIds(a).some(id => qById.has(id))),
 		[assignments.data, templateId, qById],
@@ -219,15 +223,26 @@ export function ReviewAllocation({templateId, frozen, systemAdmin = false, onOpe
 			const allNums = members.flatMap(questionNumbers);
 			const label = a.pool_name || (members.length === 1 ? questionLabel(members[0]) : formatQuestionRanges(allNums, '～'));
 			const points = Math.round(members.reduce((sum, m) => sum + Math.round(m.points * 100), 0)) / 100;
-			const autoScoringSplit = members.some(m => !!m.scoring_points?.length);
+			const hasSp = members.some(m => !!m.scoring_points?.length);
+			const isLocked = Boolean(scoringModeLockedMap.get(a.question_id));
 			const effectiveScoringMode: 'unified' | 'split' =
-				a.scoring_mode === 'split' || (a.scoring_mode !== 'split' && autoScoringSplit) ? 'split' : 'unified';
+				a.scoring_point_source === 'off'
+					? 'unified'
+					: a.scoring_point_source === 'template'
+						? (isLocked ? (a.scoring_mode === 'split' ? 'split' : 'unified') : (hasSp ? 'split' : 'unified'))
+						: a.scoring_mode === 'split' || hasSp
+							? 'split'
+							: 'unified';
 			const effectiveSplitItems: SplitItem[] =
-				a.scoring_mode === 'split' && Array.isArray(a.split_items) && a.split_items.length >= 1
-					? a.split_items
-					: autoScoringSplit
+				effectiveScoringMode === 'split'
+					? (a.scoring_point_source === 'template' && !isLocked && hasSp
 						? makeSplitFromScoringPoints(members)
-						: [];
+						: Array.isArray(a.split_items) && a.split_items.length >= 1
+							? a.split_items
+							: hasSp
+								? makeSplitFromScoringPoints(members)
+								: [])
+					: [];
 			rows.push({
 				id: a.question_id,
 				questions: members,
@@ -260,7 +275,7 @@ export function ReviewAllocation({templateId, frozen, systemAdmin = false, onOpe
 		}
 
 		return rows.sort((a, b) => compareQuestionNumbers(a.questions[0].number, b.questions[0].number));
-	}, [cardAssignments, questions, qById, defaultAllocationMode]);
+	}, [cardAssignments, questions, qById, defaultAllocationMode, scoringModeLockedMap]);
 
 	const cardAllocationMode = useMemo<'equal' | 'free' | 'mixed'>(() => {
 		const assigned = cardAssignments.filter(a => Array.isArray(a.user_ids) && a.user_ids.length > 0);
@@ -361,10 +376,6 @@ export function ReviewAllocation({templateId, frozen, systemAdmin = false, onOpe
 
 		return next;
 	}, [activeGroup, activeSubject, grades.data, subjectFilterValues]);
-	const scoringModeLockedMap = useMemo(
-		() => new Map(summary.data.map(q => [q.question_id, Boolean(q.scoring_mode_locked)])),
-		[summary.data],
-	);
 	const editingScoringLocked = Boolean(editingRow?.assignment && scoringModeLockedMap.get(editingRow.id));
 	const teacherColumns = [{title: '姓名', dataIndex: 'name'}, {title: '账号', dataIndex: 'username'}, {title: '任教科目', render: (_: unknown, u: Row) => subjects(u).join('、') || '—'}, {title: '任教班级', render: (_: unknown, u: Row) => relationClasses(u).map(c => [gradeNames.get(c.grade_id) || c.grade, c.name].filter(Boolean).join(' · ')).join('、') || '—'}];
 	const reloadAllocation = () => Promise.all([assignments.reload(), summary.reload()]);
@@ -378,25 +389,28 @@ export function ReviewAllocation({templateId, frozen, systemAdmin = false, onOpe
 			? existing.review_mode
 			: ordered[0].review_mode;
 		const hasSp = ordered.some(q => !!q.scoring_points?.length);
+		const isLocked = Boolean(existing && scoringModeLockedMap.get(existing.question_id));
 		const source = existing?.scoring_point_source ?? (existing?.scoring_mode === 'split' ? 'custom' : hasSp ? 'template' : 'off');
-		const scoringMode = source === 'off' ? 'unified' : 'split';
+		const scoringMode = source === 'off' ? 'unified' : (source === 'template' && !isLocked && !hasSp ? 'unified' : 'split');
 		setScoringPointSource(source);
-		const existingSplit: SplitItem[] = Array.isArray(existing?.split_items) && existing.split_items.length >= 1
-			? existing.split_items.map((it: SplitItem) => ({...it}))
-			: hasSp
-				? makeSplitFromScoringPoints(ordered)
-				: ordered.length > 1
-					? makeSplitFromQuestions(ordered)
-					: ordered[0].group_items?.length
-						? makeSplitFromGroupItems(ordered)
-						: [
-							{
-								id: 'part-1', label: `${questionLabel(ordered[0])}(1)`, max_points: Math.round((points / 2) * 100) / 100, step: ordered[0].step ?? 0.5,
-							},
-							{
-								id: 'part-2', label: `${questionLabel(ordered[0])}(2)`, max_points: Math.round((points - (Math.round((points / 2) * 100) / 100)) * 100) / 100, step: ordered[0].step ?? 0.5,
-							},
-						];
+		const existingSplit: SplitItem[] = source === 'template' && !isLocked && hasSp
+			? makeSplitFromScoringPoints(ordered)
+			: Array.isArray(existing?.split_items) && existing.split_items.length >= 1
+				? existing.split_items.map((it: SplitItem) => ({...it}))
+				: hasSp
+					? makeSplitFromScoringPoints(ordered)
+					: ordered.length > 1
+						? makeSplitFromQuestions(ordered)
+						: ordered[0].group_items?.length
+							? makeSplitFromGroupItems(ordered)
+							: [
+								{
+									id: 'part-1', label: `${questionLabel(ordered[0])}(1)`, max_points: Math.round((points / 2) * 100) / 100, step: ordered[0].step ?? 0.5,
+								},
+								{
+									id: 'part-2', label: `${questionLabel(ordered[0])}(2)`, max_points: Math.round((points - (Math.round((points / 2) * 100) / 100)) * 100) / 100, step: ordered[0].step ?? 0.5,
+								},
+							];
 
 		setPool(null);
 		form.resetFields();
@@ -910,13 +924,28 @@ export function ReviewAllocation({templateId, frozen, systemAdmin = false, onOpe
 								}
 
 								if (source === 'custom' && modalSplitItems.length < 2 && !modalSplitItems.some(item => item.scoring_point_id)) {
-									setModalSplitItems(modalMembers.length > 1 ? makeSplitFromQuestions(modalMembers) : makeSplitFromGroupItems(modalMembers));
+									const generated = modalMembers.length > 1 ? makeSplitFromQuestions(modalMembers) : makeSplitFromGroupItems(modalMembers);
+									if (generated.length >= 2) {
+										setModalSplitItems(generated);
+									} else {
+										const half = Math.round((modalTotalPoints / 2) * 100) / 100;
+										const rest = Math.round((modalTotalPoints - half) * 100) / 100;
+										const first = modalMembers[0];
+										setModalSplitItems([
+											{
+												id: 'part-1', label: `${questionLabel(first)}(1)`, max_points: half, step: first.step ?? 0.5,
+											},
+											{
+												id: 'part-2', label: `${questionLabel(first)}(2)`, max_points: rest, step: first.step ?? 0.5,
+											},
+										]);
+									}
 								}
 							}}
 							options={[
-								{label: '关闭', value: 'off'},
 								...(modalMembers.some(q => q.scoring_points?.length) ? [{label: '使用题卡设置', value: 'template'}] : []),
-								{label: '自定义设置', value: 'custom'},
+								{label: '单独新建一套设置', value: 'custom'},
+								{label: '关闭分点', value: 'off'},
 							]}
 						/>
 					</Form.Item>

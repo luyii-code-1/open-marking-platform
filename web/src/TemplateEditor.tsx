@@ -20,10 +20,10 @@ import {
 	Modal,
 	Popconfirm,
 	Radio,
+	Segmented,
 	Select,
 	Space,
 	Spin,
-	Switch,
 	Tabs,
 	Tag,
 	Typography,
@@ -79,7 +79,7 @@ import {templateAiAuthorization, useExternalTemplateAi, type ExternalTemplateAiS
 import {buildPaperAiSessionPrompt} from './externalTemplateAiPrompt';
 import {loadSiteOrigin} from './siteOrigin';
 
-import {splitQuestions, questionNumbers, questionLabel} from './mergeQuestions';
+import {splitQuestions, questionNumbers} from './mergeQuestions';
 import {questionNumberStr} from './questionNumbers';
 import {AddSubjectiveModal} from './AddSubjectiveModal';
 import {SubjectiveEditor} from './SubjectiveEditor';
@@ -87,7 +87,6 @@ import {moveObjectiveGroup, syncObjectiveGroups} from './objectiveLayout';
 import {
 	applyQuestionMeta,
 	editSheetText,
-	planSubjectiveGroupMerge,
 	updateRegionConfig,
 	type QuestionMetaPatch,
 } from './sheetEditing';
@@ -1102,36 +1101,6 @@ export function TemplateEditor({groupId, subjectName, statistics = false, versio
 			{value.background_assets?.[String(page)] && !readOnly && <Text type='secondary' style={{fontSize: 12}}>在「底版」视图下可直接拖动底图位置，拖动右下角控制点自由缩放。</Text>}
 		</div>
 	</Form></div>;
-	function combine() {
-		const targets = mergeIds.filter(id => {
-			const q = value.questions.find(item => item.id === id);
-			return q && q.type === 'subjective' && !q.parts && !q.print_parts && !q.group_items?.length;
-		});
-		try {
-			const plan = planSubjectiveGroupMerge(value, targets);
-			const q = plan.question;
-			modal.confirm({
-				title: '合并为单框主观题组 ' + questionLabel(q) + '？', content: '合并后共 ' + q.points + ' 分，可在框内统一编辑内容并整框拖动；阅卷分配池中支持统一给分或灵活拆合给分。', onOk: () => {
-					const questions = plan.apply(saver.value);
-					if (!questions) {
-						message.warning('题卡已更新，请重新核对要合并的题目');
-						return;
-					}
-
-					change({questions});
-					setQuestionId(q.id);
-					setMergeIds([]);
-					setDraw(false);
-					if (q.regions[0]) {
-						setPage(q.regions[0].page);
-					}
-				},
-			});
-		} catch (e) {
-			message.warning((e as Error).message);
-		}
-	}
-
 	const [addSubOpen, setAddSubOpen] = useState(false);
 	const subjective = value.questions.filter(q => q.type === 'subjective');
 	function handleCreateSubjective(q: Question) {
@@ -1241,6 +1210,16 @@ export function TemplateEditor({groupId, subjectName, statistics = false, versio
 							<Button type={hasMissingObjectiveAnswers ? 'default' : 'primary'} icon={<BranchesOutlined />} disabled={switchBusy}
 								onClick={branchTemplate}>新建分支修改</Button>
 						)}
+						{canExportTemplatePdf(value, groupId) && (
+							<Button
+								icon={canDirectExportPdf ? <DownloadOutlined /> : <EyeOutlined />}
+								loading={saveAction === 'export'}
+								disabled={switchBusy || saving || (!readOnly && !!draftConflict)}
+								onClick={exportPaper}
+							>
+								{canDirectExportPdf ? '导出打印稿' : '预览打印稿'}
+							</Button>
+						)}
 						<TemplateLibrary hasVersion={hasVersion} disabled={switchBusy} value={value} dirty={libraryDirty} groupId={groupId}
 							onCreated={async template => {
 								await Promise.all([templates.reload(), groups.reload()]);
@@ -1248,16 +1227,6 @@ export function TemplateEditor({groupId, subjectName, statistics = false, versio
 							}}
 							renderActions={lib => <Dropdown trigger={['click']} disabled={switchBusy} menu={{
 								items: [
-									...(canExportTemplatePdf(value, groupId)
-										? [{
-											key: 'export-pdf',
-											label: canDirectExportPdf ? '导出正式题卡 PDF' : '链接预览 PDF（正式导出请通知管理员）',
-											icon: canDirectExportPdf ? <DownloadOutlined /> : <EyeOutlined />,
-											disabled: saving || (!readOnly && !!draftConflict),
-											onClick: exportPaper,
-										}]
-										: []),
-									...(canExportTemplatePdf(value, groupId) ? [{type: 'divider' as const}] : []),
 									{
 										key: 'lib-save', label: '存入题卡库', disabled: lib.disabled || !lib.canSave, onClick: lib.openSave,
 									},
@@ -1427,7 +1396,7 @@ export function TemplateEditor({groupId, subjectName, statistics = false, versio
 									}
 
 									editText({kind: 'question', id: qid, index: rIdx});
-								}} onOpenAddModal={() => setAddSubOpen(true)} onCombineGroup={combine} onArrangeLayout={() => void arrange(saver.value).catch(error => setLayoutError((error as Error).message))} onDrawRegion={qid => {
+								}} onOpenAddModal={() => setAddSubOpen(true)} onArrangeLayout={() => void arrange(saver.value).catch(error => setLayoutError((error as Error).message))} onDrawRegion={qid => {
 									setQuestionId(qid);
 									setForbiddenMode(false);
 									setDraw(true);
@@ -1483,7 +1452,7 @@ export function TemplateEditor({groupId, subjectName, statistics = false, versio
 									setNoteId(added.id);
 									editText({kind: 'note', id: added.id, index: 0});
 								}}>添加版面文字</Button>
-								<Text type='secondary' style={{fontSize: 12}}>版面文字横向占满所属栏、高度自动修剪。默认为「叠加态」，位于最顶层且不影响答题区；可按需切回独立占位。</Text>
+								<Text type='secondary' style={{fontSize: 12}}>版面文字横向占满所属栏、高度自动修剪。默认为「占位式」，自动排版会避让此文字框；可按需切换为「叠加式」。请通过上方「添加版面文字」按钮添加。</Text>
 								{!!notes.filter(n => n.page === page).length && <Select aria-label='当前面的文字框' placeholder='选择文字框' value={note?.id} onChange={id => {
 									setEditing(null);
 									setNoteId(id);
@@ -1494,12 +1463,23 @@ export function TemplateEditor({groupId, subjectName, statistics = false, versio
 								{note && <>
 									<div className='note-overlay-box'>
 										<div className='note-overlay-row'>
-											<span>叠加态（默认最顶层）</span>
-											<Switch size='small' aria-label='版面文字叠加态' disabled={editDisabled} checked={isOverlayNote(note)} onChange={overlay => {
-												const nextNotes = notes.map(n => n.id === note.id ? {...n, overlay} : n);
-												const normalized = uniformSubjectiveWidths({...value, print_notes: nextNotes});
-												change({print_notes: normalized.print_notes});
-											}}/>
+											<span>排版方式</span>
+											<Segmented<'flow' | 'overlay'>
+												size='small'
+												aria-label='版面文字排版方式'
+												disabled={editDisabled}
+												value={isOverlayNote(note) ? 'overlay' : 'flow'}
+												options={[
+													{label: '占位式', value: 'flow'},
+													{label: '叠加式', value: 'overlay'},
+												]}
+												onChange={mode => {
+													const overlay = mode === 'overlay';
+													const nextNotes = notes.map(n => n.id === note.id ? {...n, overlay} : n);
+													const normalized = uniformSubjectiveWidths({...value, print_notes: nextNotes});
+													change({print_notes: normalized.print_notes});
+												}}
+											/>
 										</div>
 										<Text type='secondary' style={{fontSize: 11.5}}>{isOverlayNote(note) ? '处于最顶层且不影响答题区，可随意拖动覆盖。' : '独立占位：自动排版会避让此文字框。'}</Text>
 									</div>
@@ -1533,7 +1513,7 @@ export function TemplateEditor({groupId, subjectName, statistics = false, versio
 							}
 
 							const added = {
-								...region, id: crypto.randomUUID(), html: '', overlay: true,
+								...region, id: crypto.randomUUID(), html: '', overlay: false,
 							};
 							change({print_notes: [...notes, added]});
 							setNoteId(added.id);

@@ -412,18 +412,24 @@ function AdminExamWorkspace({
 }) {
 	return (
 		<div>
-			<Space wrap style={{marginBottom: 12}}>
-				<ListActionButton href={examResultsPath(groupId ? projectId : undefined)}>{groupId ? '返回考试总览' : '返回考试列表'}</ListActionButton>
-				{project && !groupId && <ListActionButton href={resultViewPath('details', project.id)}>查看全科成绩</ListActionButton>}
-				{project && <strong>{project.name}</strong>}
-				{project && <ListActionButton href={combined ? examResultsPath(project.id) : resultViewPath('combined', project.id, classId)}>
-					{combined ? '查看分科总览' : '全部学科总表'}
-				</ListActionButton>}
-			</Space>
+			<div className='results-class-bar'>
+				<Space wrap>
+					<ListActionButton href={examResultsPath(groupId || combined ? projectId : undefined)}>
+						{groupId || combined ? '返回考试总览' : '返回考试列表'}
+					</ListActionButton>
+					{project && <strong>{project.name}</strong>}
+				</Space>
+				{project && combined && (
+					<div className='results-view-switch' role='navigation' aria-label='全科查看方式'>
+						<a href={resultViewPath('details', project.id)}>全范围全科明细</a>
+						<a href={resultViewPath('combined', project.id, classId)} aria-current='page'>按班全科总表</a>
+					</div>
+				)}
+			</div>
 			{project && combined
 				? (
-					<section aria-label='全部学科总表'>
-						<div className='subject-results-heading'><h2>全部学科总表</h2></div>
+					<section aria-label='按班全科总表'>
+						<div className='subject-results-heading'><h2>按班全科总表</h2></div>
 						<AdminClassGradebook projectId={project.id} classId={classId} />
 					</section>
 				)
@@ -433,6 +439,9 @@ function AdminExamWorkspace({
 							key={project.id}
 							projectId={project.id}
 							initialGroupId={groupId}
+							onOpenAll={() => {
+								window.location.hash = resultViewPath('details', project.id);
+							}}
 							onFocusGroup={id => {
 								window.location.hash = examResultsPath(project.id, id);
 							}}

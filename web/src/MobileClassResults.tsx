@@ -372,6 +372,7 @@ export default function MobileClassResults({
 	const scope = location.lessonScope ?? {};
 	const lessonCard = location.lessonCard;
 	const [examOpen, setExamOpen] = useState(false);
+	const [showArchived, setShowArchived] = useState(false);
 	const [classSearch, setClassSearch] = useState('');
 	const catalog = useResource<{projects: Row[]}>('/analysis/class-catalog', {projects: []});
 
@@ -389,8 +390,10 @@ export default function MobileClassResults({
 		);
 	}
 
-	const projects = catalog.data.projects || [];
-	const project = scope.project ? projects.find(p => p.id === scope.project) : projects[0];
+	const allProjects = catalog.data.projects || [];
+	const hasArchived = allProjects.some(p => p.exam_status === 'archived');
+	const projects = showArchived ? allProjects : allProjects.filter(p => p.exam_status !== 'archived' || p.id === scope.project);
+	const project = scope.project ? allProjects.find(p => p.id === scope.project) : projects[0];
 	const classes: Row[] = project?.classes || [];
 	const cls = scope.cls ? classes.find(c => c.id === scope.cls) : undefined;
 	const gradeMismatch = !!scope.grade && !!cls && gradeKey(cls) !== scope.grade;
@@ -454,7 +457,14 @@ export default function MobileClassResults({
 							)
 							: !project
 								? (
-									<Empty description='暂无可查看的班级成绩' />
+									<>
+										<Empty description='暂无可查看的班级成绩' />
+										{hasArchived && !showArchived && (
+											<Space justify='center' block>
+												<Button size='small' color='primary' onClick={() => setShowArchived(true)}>查看已归档考试</Button>
+											</Space>
+										)}
+									</>
 								)
 								: invalidClass
 									? (
@@ -570,7 +580,14 @@ export default function MobileClassResults({
 				>
 					<div className='m-adm-popup-head'>
 						<strong>选择考试项目</strong>
-						<Button size='mini' fill='none' onClick={() => setExamOpen(false)}>关闭</Button>
+						<Space style={{'--gap': '8px'}}>
+							{(hasArchived || showArchived) && (
+								<Button size='mini' fill='none' color='primary' onClick={() => setShowArchived(v => !v)}>
+									{showArchived ? '隐藏已归档' : '显示已归档'}
+								</Button>
+							)}
+							<Button size='mini' fill='none' onClick={() => setExamOpen(false)}>关闭</Button>
+						</Space>
 					</div>
 					<div className='m-adm-popup-body'>
 						<List>
@@ -578,7 +595,12 @@ export default function MobileClassResults({
 								<List.Item
 									key={p.id}
 									title={<ExamName name={p.name} id={p.id} />}
-									extra={project?.id === p.id ? <Tag color='primary'>当前</Tag> : null}
+									extra={
+										<Space style={{'--gap': '4px'}}>
+											{p.exam_status === 'archived' && <Tag fill='outline'>已归档</Tag>}
+											{project?.id === p.id && <Tag color='primary'>当前</Tag>}
+										</Space>
+									}
 									onClick={() => {
 										show({project: p.id});
 										setExamOpen(false);

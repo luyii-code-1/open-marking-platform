@@ -43,6 +43,7 @@ export type LazySheetPage = {
 	osd?: RecognitionOsd | null;
 	candidateNumber?: string | null;
 	selections?: Record<string, string[]> | null;
+	absentMark?: boolean | null;
 	anonymous?: boolean;
 };
 
@@ -388,8 +389,9 @@ export function FullscreenSheetModal({
 												geometry={current?.geometry}
 												osd={current?.osd}
 												side={current?.side}
-												candidateNumber={current?.candidateNumber}
+												candidateNumber={current?.anonymous ? undefined : current?.candidateNumber}
 												selections={current?.selections}
+												absentMark={current?.anonymous ? undefined : current?.absentMark}
 												anonymous={current?.anonymous}
 											/>
 										)}

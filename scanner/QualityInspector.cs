@@ -37,14 +37,19 @@ public sealed record QualityReport(
     string[]? MissingCorners = null,
     CornerDiagnostic[]? CornerDiagnostics = null)
 {
+    public static bool IsFatalIssue(string issue) =>
+        issue is "low_resolution" or "missing_binding" or "missing_qr" or "wrong_paper"
+            or "multiple_qr" or "missing_markers" or "too_large" or "inspection_failed";
+
     public bool Passed => Issues.Length == 0;
+    public bool HasFatalPositioningIssue => Issues.Any(IsFatalIssue);
     public string Summary => Passed ? "本地检查通过" : string.Join("；", Issues.Select(x => x switch
     {
         "low_resolution" => "页面分辨率不足", "missing_binding" => "缺少考卷版本绑定", "missing_qr" => "二维码未读出",
         "wrong_paper" => "二维码与所选考卷或面不符", "multiple_qr" => "混有多个题卡二维码",
         "missing_markers" => MissingCorners is { Length: > 0 }
-            ? $"检测到 {Corners}/4 个定位方块（缺失：{string.Join("、", MissingCorners)}），请核对原图"
-            : $"检测到 {Corners}/4 个定位方块，请核对原图",
+            ? $"检测到 {Corners}/4 个定位标记（缺失：{string.Join("、", MissingCorners)}），请核对原图"
+            : $"检测到 {Corners}/4 个定位标记，请核对原图",
         "blur" => "页面可能模糊", "too_large" => "上传文件超过30MB", "inspection_failed" => "本地检查未完成，请检查配置或扫描图像", _ => "质量检查异常"
     }));
 
@@ -86,6 +91,10 @@ public static class QualityInspector
 
     public static QualityReport Inspect(Image source, BatchRow batch, string side, QualityOptions options)
     {
+        if (source.Width < 16 || source.Height < 16)
+        {
+            return new QualityReport(["low_resolution"], 0, 0, 0, options);
+        }
         var issues = new List<string>();
         double paperWidth = batch.Paper == "A3" ? 420 : 210, paperHeight = 297;
         if ((source.Width > source.Height) != (paperWidth > paperHeight)) (paperWidth, paperHeight) = (paperHeight, paperWidth);
@@ -102,10 +111,23 @@ public static class QualityInspector
             else if (codes[0] != $"OMP1:{batch.TemplateId}:{batch.TemplateRevision}:{side}") issues.Add("wrong_paper");
         }
         var gray = Grayscale(bitmap);
-        var (corners, missingCorners, cornerDiags) = batch.ExternalSheet
-            ? (0, Array.Empty<string>(), Array.Empty<CornerDiagnostic>())
-            : InspectCorners(gray, bitmap.Width, bitmap.Height, paperWidth, paperHeight);
-        if (!batch.ExternalSheet && options.CheckCorners && corners != 4) issues.Add("missing_markers");
+        var skipCornerCheck = batch.ExternalSheet || batch.UsesAnchorFiducials || batch.UsesSimple5Pt;
+        int corners;
+        string[] missingCorners;
+        CornerDiagnostic[] cornerDiags;
+        if (skipCornerCheck)
+        {
+            (corners, missingCorners, cornerDiags) = (0, Array.Empty<string>(), Array.Empty<CornerDiagnostic>());
+        }
+        else if (batch.IsV4Layout)
+        {
+            (corners, missingCorners, cornerDiags) = InspectV4EdgeFiducials(gray, bitmap.Width, bitmap.Height, paperWidth, paperHeight, batch, side);
+        }
+        else
+        {
+            (corners, missingCorners, cornerDiags) = InspectCorners(gray, bitmap.Width, bitmap.Height, paperWidth, paperHeight);
+        }
+        if (!skipCornerCheck && options.CheckCorners && corners < 4) issues.Add("missing_markers");
         var sharpness = Sharpness(gray, bitmap.Width, bitmap.Height);
         if (options.CheckSharpness && sharpness < options.MinSharpness) issues.Add("blur");
         return new QualityReport(
@@ -132,6 +154,118 @@ public static class QualityInspector
             return result;
         }
         finally { bitmap.UnlockBits(data); }
+    }
+
+    private static (int Count, string[] Missing, CornerDiagnostic[] Diagnostics) InspectV4EdgeFiducials(
+        byte[] gray, int width, int height, double paperWidth, double paperHeight, BatchRow batch, string side)
+    {
+        var sx = width / paperWidth;
+        var sy = height / paperHeight;
+        var pageNum = side == "back" ? 2 : 1;
+        var customMarkers = batch.PositioningMarkers
+            .Where(m => m.Page <= 0 || m.Page == pageNum)
+            .Where(m => m.X >= 0 && m.X <= paperWidth && m.Y >= 0 && m.Y <= paperHeight)
+            .ToArray();
+
+        (string Code, double X, double Y)[] expected;
+        if (customMarkers.Length >= 4)
+        {
+            expected = customMarkers
+                .Select((m, idx) => (string.IsNullOrWhiteSpace(m.Id) ? $"M{idx + 1}" : m.Id!, m.X + m.Width / 2.0, m.Y + m.Height / 2.0))
+                .ToArray();
+        }
+        else if (paperWidth >= 350)
+        {
+            var yTop = 7.0;
+            var yBot = paperHeight - 5.5;
+            expected =
+            [
+                ("M1", 7.0, yTop), ("M2", paperWidth / 2.0, yTop), ("M3", paperWidth - 7.0, yTop),
+                ("M4", 7.0, 102.0), ("M5", paperWidth - 7.0, 102.0),
+                ("M6", 7.0, 196.0), ("M7", paperWidth - 7.0, 196.0),
+                ("M8", 7.0, yBot), ("M9", 145.0, yBot), ("M10", paperWidth / 2.0, yBot), ("M11", 275.0, yBot), ("M12", paperWidth - 7.0, yBot),
+            ];
+        }
+        else
+        {
+            var yTop = 7.0;
+            var yBot = paperHeight - 5.5;
+            expected =
+            [
+                ("M1", 7.0, yTop), ("M2", paperWidth - 7.0, yTop),
+                ("M3", 7.0, 102.0), ("M4", paperWidth - 7.0, 102.0),
+                ("M5", 7.0, 196.0), ("M6", paperWidth - 7.0, 196.0),
+                ("M7", 7.0, yBot), ("M8", paperWidth / 2.0, yBot), ("M9", paperWidth - 7.0, yBot),
+            ];
+        }
+
+        const double marginMm = 20.0;
+        var matchedPts = new List<(double X, double Y)>();
+        var missing = new List<string>();
+        var diags = new List<CornerDiagnostic>(expected.Length);
+
+        foreach (var (code, fx, fy) in expected)
+        {
+            int x0 = Math.Clamp((int)Math.Floor((fx - marginMm) * sx), 0, width - 1);
+            int y0 = Math.Clamp((int)Math.Floor((fy - marginMm) * sy), 0, height - 1);
+            int x1 = Math.Clamp((int)Math.Ceiling((fx + marginMm) * sx), x0 + 1, width);
+            int y1 = Math.Clamp((int)Math.Ceiling((fy + marginMm) * sy), y0 + 1, height);
+            int rw = x1 - x0;
+            int rh = y1 - y0;
+            var isRight = fx > paperWidth / 2.0;
+            var isBottom = fy > paperHeight / 2.0;
+
+            var (minGray, bgP85) = RoiStats(gray, width, x0, y0, rw, rh);
+            var pass1Count = CountPass1Candidates(gray, width, x0, y0, rw, rh, sx, sy);
+            if (pass1Count > 0)
+            {
+                matchedPts.Add((fx, fy));
+                diags.Add(new CornerDiagnostic(code, code, true, 1, minGray, bgP85, pass1Count));
+                continue;
+            }
+            var pass2Count = CountPass2Candidates(gray, width, x0, y0, rw, rh, sx, sy, bgP85, isRight, isBottom);
+            if (pass2Count > 0)
+            {
+                matchedPts.Add((fx, fy));
+                diags.Add(new CornerDiagnostic(code, code, true, 2, minGray, bgP85, pass2Count));
+            }
+            else
+            {
+                missing.Add(code);
+                diags.Add(new CornerDiagnostic(code, code, false, 0, minGray, bgP85, 0));
+            }
+        }
+
+        // V4 RANSAC needs >= 4 non-collinear fiducials across both axes; single-corner loss must pass.
+        bool nonCollinear = HasNonCollinearQuad(matchedPts, paperWidth, paperHeight);
+        if (nonCollinear)
+        {
+            return (Math.Min(4, matchedPts.Count), Array.Empty<string>(), diags.ToArray());
+        }
+        return (Math.Min(3, matchedPts.Count), missing.ToArray(), diags.ToArray());
+    }
+
+    private static bool HasNonCollinearQuad(List<(double X, double Y)> points, double paperWidth, double paperHeight)
+    {
+        if (points.Count < 4) return false;
+        double spanX = points.Max(p => p.X) - points.Min(p => p.X);
+        double spanY = points.Max(p => p.Y) - points.Min(p => p.Y);
+        if (spanX < paperWidth * 0.30 || spanY < paperHeight * 0.30) return false;
+        double minArea = paperWidth * paperHeight * 0.08;
+        for (int i = 0; i < points.Count - 2; i++)
+        {
+            for (int j = i + 1; j < points.Count - 1; j++)
+            {
+                for (int k = j + 1; k < points.Count; k++)
+                {
+                    var area = Math.Abs(
+                        (points[j].X - points[i].X) * (points[k].Y - points[i].Y) -
+                        (points[k].X - points[i].X) * (points[j].Y - points[i].Y)) * 0.5;
+                    if (area >= minArea) return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static (int Count, string[] Missing, CornerDiagnostic[] Diagnostics) InspectCorners(

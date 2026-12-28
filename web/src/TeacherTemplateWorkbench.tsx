@@ -1,9 +1,18 @@
 import {
 	isTemplateAdopted,
 	statusMeta,
+	templateExamId,
 	templateExamName,
 	type TeacherTemplateRow,
+	type TemplateOptionsData,
 } from './teacherTemplate';
+import {
+	AdoptTargetFields,
+	buildAdoptPayload,
+	createInitialAdoptTarget,
+	type AdoptTargetValue,
+} from './AdoptTargetFields';
+import {sanitizeExportFilename} from './ReportToolkit';
 import {AnswerKeyPanel, AnswerStatusTag} from './AnswerKeyPanel';
 import {copyPreparedAiPrompt} from './aiPromptClipboard';
 import {
@@ -17,15 +26,17 @@ import {
 	Alert,
 	App,
 	Card,
+	Checkbox,
 	Drawer,
 	Form,
 	Input,
 	InputNumber,
 	Modal,
 	Radio,
+	Segmented,
 	Select,
 	Space,
-	Switch,
+	Steps,
 	Tabs,
 	Tag,
 	Tooltip,
@@ -57,6 +68,8 @@ import {GradeTag, classTagColor} from './SchoolTags';
 import {MultiTagPicker, TagPicker, type TagOption} from './TagPicker';
 import {
 	ApiError,
+	announceChanges,
+	apiResponse,
 	download,
 	request,
 	requestBlob,
@@ -67,7 +80,7 @@ import {
 } from './api';
 import {TeacherDraft, teacherChanges} from './teacherTemplateSync';
 import {DraftConflictReview} from './DraftConflictReview';
-import {questionLabel, questionNumbers, splitQuestions} from './mergeQuestions';
+import {questionNumbers, splitQuestions} from './mergeQuestions';
 import {questionNumberStr} from './questionNumbers';
 import {AddSubjectiveModal} from './AddSubjectiveModal';
 import {SubjectiveEditor} from './SubjectiveEditor';
@@ -75,7 +88,6 @@ import {moveObjectiveGroup} from './objectiveLayout';
 import {
 	applyQuestionMeta,
 	editSheetText,
-	planSubjectiveGroupMerge,
 	updateRegionConfig,
 	type QuestionMetaPatch,
 } from './sheetEditing';
@@ -92,10 +104,395 @@ import {subjectiveLayoutKey} from './subjectiveLayout';
 import {SubjectSpecialSettings} from './SubjectSpecialSettings';
 import {TemplateLayoutPanel} from './TemplateLayoutPanel';
 import {TemplateVersionHistoryDrawer} from './TemplateVersionHistoryDrawer';
+import {canExportTeacherPrintPdf} from './templateWorkflow';
 import {analyzeSubjectSections, isTechnologySubject} from './subjectSections';
 import {useUnsavedChanges} from './useNavigation';
 
 const {Text} = Typography;
+
+export type PublishToCardResult = {
+	template_id: string;
+	group_id: string;
+	project_id?: string | null;
+	subject_id?: string | null;
+	revision: number;
+	pdf_url: string;
+	pdf_cached?: boolean;
+	published?: boolean;
+	template?: Template;
+	teacher_template?: TeacherTemplateRow;
+	group?: Row;
+	subject?: Row;
+	project?: Row;
+};
+
+export function TeacherPublishExportModal({
+	open,
+	row,
+	dirty = false,
+	onClose,
+	onPublished,
+	onConflict,
+}: {
+	open: boolean;
+	row: TeacherTemplateRow | null;
+	dirty?: boolean;
+	onClose: () => void;
+	onPublished?: (result: PublishToCardResult) => void | Promise<void>;
+	onConflict?: () => void;
+}) {
+	const {message} = App.useApp();
+	const [step, setStep] = useState<0 | 1>(0);
+	const [confirmed, setConfirmed] = useState(false);
+	const [showArchived, setShowArchived] = useState(false);
+	const [optionsLoading, setOptionsLoading] = useState(false);
+	const [optionsError, setOptionsError] = useState('');
+	const [optionsData, setOptionsData] = useState<TemplateOptionsData>({
+		projects: [], exam_subjects: [], groups: [], grades: [], subjects: [], tag_colors: {},
+	});
+	const [targetSpec, setTargetSpec] = useState<AdoptTargetValue>(() => createInitialAdoptTarget([]));
+	const [publishName, setPublishName] = useState('');
+	const [submitting, setSubmitting] = useState(false);
+	const [downloadingOnly, setDownloadingOnly] = useState(false);
+	const [issues, setIssues] = useState<string[]>([]);
+	const [submitError, setSubmitError] = useState('');
+	const initializedForRef = useRef('');
+
+	const alreadyPublished = Boolean(
+		row
+		&& !dirty
+		&& isTemplateAdopted(row)
+		&& row.adopted_template_id
+		&& row.status === 'approved',
+	);
+
+	const questionCount = row?.question_count ?? row?.definition?.questions?.length ?? 0;
+	const totalPoints = row?.total_points ?? row?.definition?.questions?.reduce((sum, q) => sum + Number(q.points || 0), 0) ?? 0;
+	const paperText = `${row?.definition?.paper || 'A4'} ${row?.definition?.sides || 2}面`;
+
+	useEffect(() => {
+		if (!open || !row) {
+			initializedForRef.current = '';
+			return;
+		}
+
+		setStep(0);
+		setConfirmed(false);
+		setShowArchived(false);
+		setPublishName(row.name || '');
+		setIssues([]);
+		setSubmitError('');
+		setOptionsError('');
+	}, [open, row?.id]);
+
+	useEffect(() => {
+		if (!open || !row || step !== 1) {
+			return;
+		}
+
+		let active = true;
+		setOptionsLoading(true);
+		setOptionsError('');
+		void request<TemplateOptionsData>(`/teacher-templates/options?include_archived=${showArchived ? 'true' : 'false'}`, {cache: 'no-store'})
+			.then(data => {
+				if (!active) {
+					return;
+				}
+
+				setOptionsData(data);
+				const initKey = `${row.id}:${row.version}`;
+				if (initializedForRef.current !== initKey) {
+					initializedForRef.current = initKey;
+					setTargetSpec(createInitialAdoptTarget(data.projects || [], {
+						targetGroupId: row.adopted_group_id || row.target_group_id || undefined,
+						subjectName: row.subject_name || '',
+						projectId: templateExamId(row) || undefined,
+						gradeName: row.grade_name || '',
+						groupName: row.target_group_name || '',
+						optionGroups: data.groups || [],
+					}));
+				}
+			})
+			.catch(error => {
+				if (active) {
+					setOptionsError((error as Error).message || '加载考试与题卡选项失败');
+				}
+			})
+			.finally(() => {
+				if (active) {
+					setOptionsLoading(false);
+				}
+			});
+		return () => {
+			active = false;
+		};
+	}, [open, row, step, showArchived]);
+
+	if (!row) {
+		return null;
+	}
+
+	async function handleDirectDownload() {
+		if (!row?.adopted_template_id || downloadingOnly || submitting) {
+			return;
+		}
+
+		setDownloadingOnly(true);
+		setSubmitError('');
+		try {
+			await download(
+				`/templates/${row.adopted_template_id}/pdf`,
+				`${sanitizeExportFilename(row.name, '正式答题卡')}.pdf`,
+			);
+			message.success(
+				row.published_revision
+					? `已开始下载正式打印稿（R${row.published_revision}）`
+					: '已开始下载正式打印稿',
+			);
+			onClose();
+		} catch (e) {
+			setSubmitError((e as Error).message || '下载正式打印稿失败');
+		} finally {
+			setDownloadingOnly(false);
+		}
+	}
+
+	async function handlePublishAndDownload() {
+		if (!row || submitting || downloadingOnly) {
+			return;
+		}
+
+		const built = buildAdoptPayload(targetSpec);
+		if (built.error || !built.payload) {
+			message.warning(built.error || '请完善发布目标题卡');
+			return;
+		}
+
+		setSubmitting(true);
+		setIssues([]);
+		setSubmitError('');
+		try {
+			const payload = {
+				confirmed: true,
+				expected_version: row.version,
+				...built.payload,
+				...(publishName.trim() ? {name: publishName.trim()} : {}),
+			};
+			const call = apiResponse(`/teacher-templates/${row.id}/publish-to-card`, {
+				method: 'POST',
+				body: JSON.stringify(payload),
+			});
+			const response = await call.response;
+			if (!response.ok) {
+				const errData = await response.json().catch(() => ({})) as {detail?: unknown; issues?: unknown};
+				const detail = typeof errData.detail === 'string'
+					? errData.detail
+					: errData.detail
+						? JSON.stringify(errData.detail)
+						: `发布失败（${response.status}）`;
+				if (response.status === 422) {
+					const list = Array.isArray(errData.issues)
+						? errData.issues.map(item => String(item)).filter(Boolean)
+						: [];
+					setIssues(list);
+					setSubmitError(detail || '题卡校验未通过，请修正后重试');
+					return;
+				}
+
+				if (response.status === 409) {
+					onConflict?.();
+				}
+
+				throw new ApiError(detail, response.status, response.headers.get('X-OMP-Error-Code'));
+			}
+
+			const result = await response.json() as PublishToCardResult;
+			announceChanges(['/projects', '/subjects', '/groups', '/grades', '/templates', '/teacher-templates']);
+			await onPublished?.(result);
+			const pdfPath = result.pdf_url || `/templates/${result.template_id}/pdf`;
+			const filename = `${sanitizeExportFilename(result.template?.name || publishName.trim() || row.name, '正式答题卡')}.pdf`;
+			try {
+				await download(pdfPath, filename);
+				message.success(`已发布正式版 R${result.revision}，正式打印稿已开始下载`);
+			} catch (dlError) {
+				message.warning(`已发布正式版 R${result.revision}，但自动下载失败：${(dlError as Error).message}`);
+			}
+
+			onClose();
+		} catch (e) {
+			setSubmitError((e as Error).message || '发布并导出失败');
+		} finally {
+			setSubmitting(false);
+		}
+	}
+
+	const busy = submitting || downloadingOnly;
+	const canSelectTarget = row.can_self_publish !== false;
+
+	return (
+		<Modal
+			title='导出正式打印稿'
+			open={open}
+			width={620}
+			onCancel={() => !busy && onClose()}
+			footer={
+				step === 0
+					? (
+						<Space wrap>
+							<Button disabled={busy} onClick={onClose}>取消</Button>
+							{alreadyPublished && canSelectTarget && (
+								<Button disabled={!confirmed || busy} onClick={() => setStep(1)}>
+									重新选择目标发布
+								</Button>
+							)}
+							{alreadyPublished
+								? (
+									<Button
+										type='primary'
+										icon={<DownloadOutlined />}
+										disabled={!confirmed || busy}
+										loading={downloadingOnly}
+										onClick={() => void handleDirectDownload()}
+									>
+										直接下载正式打印稿
+									</Button>
+								)
+								: (
+									<Button
+										type='primary'
+										disabled={!confirmed || busy}
+										onClick={() => setStep(1)}
+									>
+										确认无误，选择发布题卡
+									</Button>
+								)}
+						</Space>
+					)
+					: (
+						<Space>
+							<Button disabled={busy} onClick={() => setStep(0)}>上一步</Button>
+							<Button disabled={busy} onClick={onClose}>取消</Button>
+							<Button
+								type='primary'
+								icon={<DownloadOutlined />}
+								loading={submitting}
+								disabled={optionsLoading || busy}
+								onClick={() => void handlePublishAndDownload()}
+							>
+								发布并导出正式打印稿
+							</Button>
+						</Space>
+					)
+			}
+		>
+			<Space direction='vertical' size={14} style={{width: '100%'}}>
+				{!alreadyPublished && (
+					<Steps
+						size='small'
+						current={step}
+						items={[{title: '核对确认'}, {title: '选择发布题卡'}]}
+					/>
+				)}
+
+				{step === 0 && (
+					<>
+						<div style={{
+							padding: '10px 12px',
+							borderRadius: 6,
+							border: '1px solid #e2e8f0',
+							background: 'var(--bg-subtle, #f8fafc)',
+							display: 'flex',
+							alignItems: 'center',
+							justifyContent: 'space-between',
+							gap: 8,
+							flexWrap: 'wrap',
+						}}>
+							<Text strong>{row.name}</Text>
+							<Text type='secondary' style={{fontSize: 12.5}}>
+								{questionCount} 题 · {totalPoints} 分 · {paperText}
+							</Text>
+						</div>
+
+						{alreadyPublished
+							? (
+								<Alert
+									type='success'
+									showIcon
+									message={`已发布正式版${row.published_revision ? ` R${row.published_revision}` : ''}${templateExamName(row) ? ` · ${templateExamName(row)}` : ''}`}
+									description='可直接下载当前已发布正式打印稿，或勾选确认后重新选择目标题卡发布新版本。'
+								/>
+							)
+							: (
+								<Alert
+									type='warning'
+									showIcon
+									message='导出前请仔细核对以下内容'
+									description='请确认题号顺序、各题分值、版式排版、选择题选项数及纸型面数完全无误。发布后将生成正式打印稿 PDF 并供扫描识读使用。'
+								/>
+							)}
+
+						<Checkbox checked={confirmed} onChange={e => setConfirmed(e.target.checked)}>
+							我已核对题号、分值、版式、选项数及纸型无误
+						</Checkbox>
+
+						{submitError && (
+							<Alert type='error' showIcon message={submitError} />
+						)}
+					</>
+				)}
+
+				{step === 1 && (
+					<>
+						{optionsError && (
+							<Alert type='error' showIcon message={optionsError} />
+						)}
+						{submitError && (
+							<Alert
+								type='error'
+								showIcon
+								message={submitError}
+								description={issues.length > 0
+									? (
+										<ul className='validation-issues' style={{marginBottom: 0, paddingInlineStart: 18}}>
+											{issues.map((issue, idx) => <li key={idx}>{issue}</li>)}
+										</ul>
+									)
+									: undefined}
+							/>
+						)}
+						<AdoptTargetFields
+							value={targetSpec}
+							onChange={setTargetSpec}
+							projects={optionsData.projects || []}
+							subjects={optionsData.exam_subjects || []}
+							examSubjects={optionsData.exam_subjects || []}
+							groups={[]}
+							optionGroups={optionsData.groups || []}
+							grades={optionsData.grades || []}
+							subjectTags={optionsData.subjects || []}
+							disabled={busy || optionsLoading}
+							showArchived={showArchived}
+							onShowArchivedChange={setShowArchived}
+							allowArchivedSelect={false}
+							allowGroupName
+							showCreateHint
+						/>
+						<div>
+							<div style={{fontSize: 13, fontWeight: 500, marginBottom: 6}}>正式题卡名称（选填）</div>
+							<Input
+								maxLength={100}
+								disabled={busy}
+								value={publishName}
+								onChange={e => setPublishName(e.target.value)}
+								placeholder={row.name || '留空沿用当前题卡名称'}
+							/>
+						</div>
+					</>
+				)}
+			</Space>
+		</Modal>
+	);
+}
 
 export function TeacherTemplateWorkbench({
 	row: incoming,
@@ -158,6 +555,7 @@ export function TeacherTemplateWorkbench({
 	const [answersDrawerOpen, setAnswersDrawerOpen] = useState(false);
 	const [specialDrawerOpen, setSpecialDrawerOpen] = useState(false);
 	const [historyOpen, setHistoryOpen] = useState(false);
+	const [publishExportOpen, setPublishExportOpen] = useState(false);
 	const [pdfPreviewUrl, setPdfPreviewUrl] = useState('');
 	const [pdfPreviewBusy, setPdfPreviewBusy] = useState(false);
 	const [paperOpen, setPaperOpen] = useState(() => incoming.creation_mode === 'paper' && !(incoming.definition?.questions?.length) && incoming.can_edit);
@@ -416,9 +814,9 @@ export function TeacherTemplateWorkbench({
 		}
 	}
 
-	async function perform(action: 'sync' | 'save' | 'submit' | 'confirm' | 'revise' | 'approve' | 'adopt') {
+	async function perform(action: 'sync' | 'save' | 'submit' | 'confirm' | 'revise' | 'approve' | 'adopt'): Promise<boolean> {
 		if (writing.current || draft.conflicts.length || draft.row.version !== row.version) {
-			return;
+			return false;
 		}
 
 		const quiet = action === 'sync';
@@ -443,12 +841,12 @@ export function TeacherTemplateWorkbench({
 					message.success('已新建修改分支，原版本已留存至版本记录');
 				}
 
-				return;
+				return true;
 			}
 
 			if (draft.dirty) {
 				if (!draft.row.can_edit) {
-					return;
+					return false;
 				}
 
 				const sent = draft.value;
@@ -456,19 +854,19 @@ export function TeacherTemplateWorkbench({
 					...teacherChanges(sent), expected_version: draft.row.version,
 				}, 'PUT');
 				if (!mounted.current) {
-					return;
+					return false;
 				}
 
 				draft.acknowledge(sent, saved);
 				onUpdated(saved);
 				render();
 				if (draft.dirty) {
-					return;
+					return false;
 				}
 			}
 
 			if (quiet) {
-				return;
+				return true;
 			}
 
 			if (action === 'save') {
@@ -478,7 +876,7 @@ export function TeacherTemplateWorkbench({
 			} else {
 				const latest = await send<TeacherTemplateRow>(path + '/' + action, {expected_version: draft.row.version});
 				if (!mounted.current) {
-					return;
+					return false;
 				}
 
 				draft.receive(latest);
@@ -492,15 +890,17 @@ export function TeacherTemplateWorkbench({
 							: '已推送，等待管理员查看',
 				);
 			}
+
+			return true;
 		} catch (error) {
 			if (!mounted.current) {
-				return;
+				return false;
 			}
 
 			if (error instanceof ApiError && error.status === 409) {
 				const latest = await request<TeacherTemplateRow>(path).catch(() => null);
 				if (!mounted.current) {
-					return;
+					return false;
 				}
 
 				if (latest && latest.version > draft.row.version) {
@@ -511,7 +911,7 @@ export function TeacherTemplateWorkbench({
 						message.warning('题卡已更新，请核对后再操作');
 					}
 
-					return;
+					return false;
 				}
 			}
 
@@ -532,6 +932,8 @@ export function TeacherTemplateWorkbench({
 					message.error(rawMsg);
 				}
 			}
+
+			return false;
 		} finally {
 			writing.current = false;
 			if (mounted.current) {
@@ -669,38 +1071,6 @@ export function TeacherTemplateWorkbench({
 		}
 	}
 
-	function combine() {
-		const targets = mergeIds.filter(id => {
-			const q = value.questions.find(item => item.id === id);
-			return q && q.type === 'subjective' && !q.parts && !q.print_parts && !q.group_items?.length;
-		});
-		try {
-			const plan = planSubjectiveGroupMerge(value, targets);
-			const q = plan.question;
-			modal.confirm({
-				title: `合并为单框主观题组 ${questionLabel(q)}？`,
-				content: `合并后共 ${q.points} 分，可在框内统一编辑内容并整框拖动；阅卷分配池中支持统一给分或灵活拆合给分。`,
-				onOk: () => {
-					const questions = plan.apply(draft.value);
-					if (!questions || !draft.row.can_edit || draft.conflicts.length) {
-						message.warning('题卡已更新，请重新核对要合并的题目');
-						return;
-					}
-
-					change({questions});
-					setQuestionId(q.id);
-					setMergeIds([]);
-					setDraw(false);
-					if (q.regions[0]) {
-						setPage(q.regions[0].page);
-					}
-				},
-			});
-		} catch (e) {
-			message.warning((e as Error).message);
-		}
-	}
-
 	function handleCreateSubjective(q: Question) {
 		const nextList = [...value.questions, q];
 		const synced = syncSubjectiveQuestionHeights({...value, questions: nextList}, new Set([q.id]));
@@ -727,6 +1097,37 @@ export function TeacherTemplateWorkbench({
 	const gradeName = value.grade_name || row.grade_name || '';
 	const isTech = ([value.subject_name, row.subject_name, row.target_subject_name].some(isTechnologySubject) || Boolean(value.subject_sections?.length));
 	const techAnalysis = useMemo(() => analyzeSubjectSections(value), [value]);
+
+	const canExportOfficial = canExportTeacherPrintPdf({
+		status: row.status,
+		canEdit: row.can_edit,
+		canSelfPublish: row.can_self_publish,
+		management,
+		externalSheet: value.external_sheet,
+	});
+	function openPublishExportFlow() {
+		if (!canExportOfficial) {
+			return;
+		}
+
+		if (dirty) {
+			modal.confirm({
+				title: '当前有未保存修改',
+				content: '请先保存当前修改，再核对并导出正式打印稿。',
+				okText: '保存并继续',
+				cancelText: '取消',
+				onOk: async () => {
+					const ok = await perform('save');
+					if (ok) {
+						setPublishExportOpen(true);
+					}
+				},
+			});
+			return;
+		}
+
+		setPublishExportOpen(true);
+	}
 
 	const setup = (
 		<div className='editor-section'>
@@ -1109,16 +1510,26 @@ export function TeacherTemplateWorkbench({
 						>
 							版本历史
 						</Button>
-						<Tooltip title='为避免印刷版本误差，正式题卡仅限管理员在考试发布后导出，此处仅提供链接预览，建议通知管理员操作'>
+						<Tooltip title='仅供校对版式预览'>
 							<Button
 								icon={<EyeOutlined />}
 								disabled={dirty || pdfPreviewBusy}
 								loading={pdfPreviewBusy}
 								onClick={() => void openTeacherPdfPreview()}
 							>
-								链接预览 PDF
+								预览 PDF
 							</Button>
 						</Tooltip>
+						{canExportOfficial && (
+							<Button
+								type={row.status === 'approved' && adopted ? 'primary' : 'default'}
+								icon={<DownloadOutlined />}
+								disabled={saving || syncing || layoutBusy || !!conflicts.length}
+								onClick={openPublishExportFlow}
+							>
+								导出正式打印稿
+							</Button>
+						)}
 						{management && (row.can_edit_meta ?? true) && onEditMeta && (
 							<Button
 								icon={<TagOutlined />}
@@ -1338,7 +1749,6 @@ export function TeacherTemplateWorkbench({
 													editText({kind: 'question', id: qid, index: rIdx});
 												}}
 												onOpenAddModal={() => setAddSubOpen(true)}
-												onCombineGroup={combine}
 												onArrangeLayout={() => void arrange(draft.value).catch(error => setLayoutError((error as Error).message))}
 												onDrawRegion={qid => {
 													setQuestionId(qid);
@@ -1402,7 +1812,7 @@ export function TeacherTemplateWorkbench({
 												>
 													添加版面文字
 												</Button>
-												<Text type='secondary' style={{fontSize: 12}}>版面文字横向占满所属栏、高度自动修剪。默认为「叠加态」，位于最顶层且不影响答题区；可按需切回独立占位。</Text>
+												<Text type='secondary' style={{fontSize: 12}}>版面文字横向占满所属栏、高度自动修剪。默认为「占位式」，自动排版会避让此文字框；可按需切换为「叠加式」。请通过上方「添加版面文字」按钮添加。</Text>
 												{!!notes.filter(n => n.page === page).length && (
 													<Select
 														aria-label='当前面的文字框'
@@ -1424,13 +1834,18 @@ export function TeacherTemplateWorkbench({
 													<>
 														<div className='note-overlay-box'>
 															<div className='note-overlay-row'>
-																<span>叠加态（默认最顶层）</span>
-																<Switch
+																<span>排版方式</span>
+																<Segmented<'flow' | 'overlay'>
 																	size='small'
-																	aria-label='版面文字叠加态'
+																	aria-label='版面文字排版方式'
 																	disabled={readOnly || saving}
-																	checked={isOverlayNote(note)}
-																	onChange={overlay => {
+																	value={isOverlayNote(note) ? 'overlay' : 'flow'}
+																	options={[
+																		{label: '占位式', value: 'flow'},
+																		{label: '叠加式', value: 'overlay'},
+																	]}
+																	onChange={mode => {
+																		const overlay = mode === 'overlay';
 																		const nextNotes = notes.map(n => (n.id === note.id ? {...n, overlay} : n));
 																		const normalized = uniformSubjectiveWidths({...value, print_notes: nextNotes});
 																		change({print_notes: normalized.print_notes});
@@ -1523,7 +1938,7 @@ export function TeacherTemplateWorkbench({
 									}
 
 									const added = {
-										...region, id: crypto.randomUUID(), html: '', overlay: true,
+										...region, id: crypto.randomUUID(), html: '', overlay: false,
 									};
 									change({print_notes: [...notes, added]});
 									setNoteId(added.id);
@@ -1762,6 +2177,27 @@ export function TeacherTemplateWorkbench({
 					if (updated?.id) {
 						draft.receive(updated);
 						onUpdated(updated);
+						render();
+					}
+				}}
+			/>
+			<TeacherPublishExportModal
+				open={publishExportOpen}
+				row={draft.row}
+				dirty={dirty}
+				onClose={() => setPublishExportOpen(false)}
+				onPublished={result => {
+					if (result.teacher_template?.id) {
+						draft.receive(result.teacher_template);
+						onUpdated(result.teacher_template);
+						render();
+					}
+				}}
+				onConflict={async () => {
+					const latest = await request<TeacherTemplateRow>(path).catch(() => null);
+					if (latest && latest.version > draft.row.version) {
+						draft.receive(latest);
+						onUpdated(latest);
 						render();
 					}
 				}}

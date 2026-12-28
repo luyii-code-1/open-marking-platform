@@ -1,6 +1,7 @@
 import {useEffect, useMemo, useState} from 'react';
 import {
 	Alert,
+	Checkbox,
 	Drawer,
 	Empty,
 	Input,
@@ -488,6 +489,7 @@ export function PaperLesson({
 	const [localChoice, setChoice] = useState(initial);
 	const choice = onScopeChange ? initial : localChoice;
 	const [scopeOpen, setScopeOpen] = useState(false);
+	const [showArchived, setShowArchived] = useState(false);
 	const compactNav = useCompactViewport(mobile);
 	useEffect(() => {
 		setChoice(initial);
@@ -509,8 +511,10 @@ export function PaperLesson({
 		return <Spin />;
 	}
 
-	const projects = lessonProjects(catalog.data.projects || []);
-	if (!projects.length) {
+	const allProjects = lessonProjects(catalog.data.projects || []);
+	const hasArchived = allProjects.some(p => p.exam_status === 'archived');
+	const projects = showArchived ? allProjects : allProjects.filter(p => p.exam_status !== 'archived' || p.id === choice.project);
+	if (!allProjects.length) {
 		return (
 			<Empty description='暂无可讲评的题卡'>
 				<Space wrap>
@@ -522,10 +526,19 @@ export function PaperLesson({
 	}
 
 	if (!choice.project || !choice.cls || !choice.card) {
-		return <LessonScopeWizard projects={projects} initial={choice} onStart={updateChoice} onBack={onBack} />;
+		return (
+			<LessonScopeWizard
+				projects={allProjects}
+				initial={choice}
+				showArchived={showArchived}
+				onShowArchivedChange={setShowArchived}
+				onStart={updateChoice}
+				onBack={onBack}
+			/>
+		);
 	}
 
-	const matchedProject = projects.find(p => p.id === choice.project);
+	const matchedProject = allProjects.find(p => p.id === choice.project);
 	if (!matchedProject) {
 		return (
 			<Empty description='当前考试暂无可讲评的题卡'>
@@ -594,11 +607,25 @@ export function PaperLesson({
 						showSearch
 						optionFilterProp='searchText'
 						value={project.id}
-						options={projects.map(examOption)}
+						options={projects.map(p => {
+							const base = examOption(p);
+							return p.exam_status === 'archived'
+								? {...base, label: `${p.name}（已归档）`}
+								: base;
+						})}
 						onChange={id => updateChoice({project: id})}
 					/>
 				</div>
 			</label>
+			{(hasArchived || showArchived) && (
+				<Checkbox
+					style={{flex: 'none', whiteSpace: 'nowrap'}}
+					checked={showArchived}
+					onChange={e => setShowArchived(e.target.checked)}
+				>
+					含已归档
+				</Checkbox>
+			)}
 			<label className='lesson-selector-field'>
 				<span>年级</span>
 				<div className='lesson-selector-control'>

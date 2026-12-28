@@ -50,6 +50,27 @@ assert.equal(shrunk.width,194)
 const grown=subjectiveRegion(template,1,{x:100,y:180},{x:100,y:400},area,true)
 assert.equal(grown.y+grown.height,282)
 assert.equal(subjectiveRegion(template,1,{x:100,y:180},{x:100,y:119},area,true).height,8)
+
+// Top resize handle locks bottom edge, updates y/anchor_y, and keeps image_box in bounds
+const areaWithImg={page:1,x:12,y:120,width:194,height:60,image_box:{x:4,y:20,width:40,height:20}}
+const topResized=subjectiveRegion(template,1,{x:100,y:120},{x:100,y:105},areaWithImg,'top')
+assert.equal(topResized.y,105)
+assert.equal(topResized.anchor_y,105)
+assert.equal(topResized.height,75)
+assert.equal(topResized.y+topResized.height,180)
+assert.equal(topResized.image_box.y,35)
+const topClamped=subjectiveRegion(template,1,{x:100,y:120},{x:100,y:250},areaWithImg,'top')
+assert.equal(topClamped.height,8)
+assert.equal(topClamped.y,172)
+
+// A3 two-column drag is symmetric using box center (left->right and right->left)
+const colLeft={page:1,x:12,y:120,width:194,height:50}
+const colRight={page:1,x:214,y:120,width:194,height:50}
+assert.equal(subjectiveRegion(template,1,{x:100,y:140},{x:200,y:140},colLeft,false).x,12)
+assert.equal(subjectiveRegion(template,1,{x:100,y:140},{x:202,y:140},colLeft,false).x,214)
+assert.equal(subjectiveRegion(template,1,{x:300,y:140},{x:200,y:140},colRight,false).x,214)
+assert.equal(subjectiveRegion(template,1,{x:300,y:140},{x:198,y:140},colRight,false).x,12)
+
 assert.equal(subjectiveLayoutKey(template),subjectiveLayoutKey({...template,id:'other',draft_version:9,draft_signature:'saved',status:'draft'}))
 assert.notEqual(subjectiveLayoutKey(template),subjectiveLayoutKey({...template,font_size:16}))
 assert.equal(subjectiveLayoutKey({...template,questions:[{regions:[area]}]}),

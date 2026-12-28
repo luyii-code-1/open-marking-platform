@@ -94,6 +94,7 @@ function ScopeDetail({scope, groupId, schoolTag, onClose}: {scope: Row; groupId?
 export function ResultOverview({projectId, groupId, onOpenExam}: {projectId?: string; groupId?: string; onOpenExam: (id: string) => void}) {
 	const [detail, setDetail] = useState<Row | null>(null);
 	const [school, setSchool] = useState('');
+	const [showArchived, setShowArchived] = useState(false);
 	const schoolTagsRes = useResource<Row[]>('/tags?category=school', []);
 	const scopeParams = new URLSearchParams();
 	if (groupId) {
@@ -116,6 +117,19 @@ export function ResultOverview({projectId, groupId, onOpenExam}: {projectId?: st
 
 	const scopes = resource.data.scopes;
 	const anchor = scopes.find(r => r.kind === 'card' && r.group_ids.includes(groupId));
+	const hasArchived = useMemo(() => scopes.some(r => r.exam_status === 'archived'), [scopes]);
+	const availableScopes = useMemo(
+		() =>
+			showArchived
+				? scopes
+				: scopes.filter(
+					r =>
+						r.exam_status !== 'archived'
+						|| (projectId && r.project_id === projectId)
+						|| (anchor && r.project_id === anchor.project_id),
+				),
+		[scopes, showArchived, projectId, anchor],
+	);
 	useEffect(() => {
 		if (anchor) {
 			setProject(anchor.project_id);
@@ -130,9 +144,9 @@ export function ResultOverview({projectId, groupId, onOpenExam}: {projectId?: st
 	}, [projectId]);
 
 	const options = (key: string) =>
-		[...new Set(scopes.map(r => r[key]).filter(Boolean))].map(v => ({
+		[...new Set(availableScopes.map(r => r[key]).filter(Boolean))].map(v => ({
 			value: v,
-			label: key === 'project_id' ? scopes.find(r => r.project_id === v)?.project : v,
+			label: key === 'project_id' ? availableScopes.find(r => r.project_id === v)?.project : v,
 		}));
 
 	const schoolOptions = useMemo(() => {
@@ -142,25 +156,25 @@ export function ResultOverview({projectId, groupId, onOpenExam}: {projectId?: st
 				names.add(String(t.name));
 			}
 		});
-		scopes.forEach(r => (Array.isArray(r.project_schools) ? r.project_schools : []).forEach((s: string) => names.add(s)));
+		availableScopes.forEach(r => (Array.isArray(r.project_schools) ? r.project_schools : []).forEach((s: string) => names.add(s)));
 		return [...names].sort().map(s => ({id: s, name: s}));
-	}, [schoolTagsRes.data, scopes]);
+	}, [schoolTagsRes.data, availableScopes]);
 
 	const visible = useMemo(
 		() =>
-			scopes.filter(
+			availableScopes.filter(
 				r =>
 					r.kind === kind
 					&& (!project || r.project_id === project)
 					&& (!subject || r.subject === subject)
 					&& (!grade || kind === 'subject' || kind === 'school' || r.grade === grade),
 			),
-		[scopes, kind, project, subject, grade],
+		[availableScopes, kind, project, subject, grade],
 	);
 
-	const compared = selected.map(id => scopes.find(r => r.id === id)).filter((r): r is Row => !!r);
+	const compared = selected.map(id => availableScopes.find(r => r.id === id)).filter((r): r is Row => !!r);
 	const comparisonSubject = subject || compared[0]?.subject;
-	const comparable = scopes.filter(r => r.kind === kind && (crossSubject || !comparisonSubject || r.subject === comparisonSubject));
+	const comparable = availableScopes.filter(r => r.kind === kind && (crossSubject || !comparisonSubject || r.subject === comparisonSubject));
 
 	function exportRows(format: string, ids: string[]) {
 		if (!ids.length) {
@@ -214,7 +228,7 @@ export function ResultOverview({projectId, groupId, onOpenExam}: {projectId?: st
 		}
 
 		return chips;
-	}, [projectId, groupId, school, project, subject, grade, kind, scopes]);
+	}, [projectId, groupId, school, project, subject, grade, kind, availableScopes]);
 
 	const resetFilters = () => {
 		setSchool('');
@@ -233,9 +247,12 @@ export function ResultOverview({projectId, groupId, onOpenExam}: {projectId?: st
 			title: '考试',
 			dataIndex: 'project',
 			render: (name: string, row: Row) => (
-				<Button type='link' onClick={() => onOpenExam(row.project_id)}>
-					<ExamName name={name} id={row.project_id} />
-				</Button>
+				<Space size={4}>
+					<Button type='link' onClick={() => onOpenExam(row.project_id)}>
+						<ExamName name={name} id={row.project_id} />
+					</Button>
+					{row.exam_status === 'archived' && <Tag style={{marginInlineEnd: 0}}>已归档</Tag>}
+				</Space>
 			),
 		},
 		{title: '科目', dataIndex: 'subject'},
@@ -307,12 +324,43 @@ export function ResultOverview({projectId, groupId, onOpenExam}: {projectId?: st
 						{!projectId && !groupId && (
 							<RecordSelect
 								title='考试项目'
-								records={options('project_id').map(o => ({id: o.value, name: o.label}))}
-								columns={[{title: '考试名称', dataIndex: 'name', render: (name, row) => <ExamName name={name} id={row.id} />}]}
+								records={options('project_id').map(o => ({
+									id: o.value,
+									name: o.label,
+									exam_status: availableScopes.find(r => r.project_id === o.value)?.exam_status,
+								}))}
+								columns={[{
+									title: '考试名称',
+									dataIndex: 'name',
+									render: (name, row) => (
+										<Space size={6}>
+											<ExamName name={name} id={row.id} />
+											{row.exam_status === 'archived' && <Tag style={{marginInlineEnd: 0}}>已归档</Tag>}
+										</Space>
+									),
+								}]}
 								label={row => <ExamName name={row.name} id={row.id} />}
 								value={project}
 								onChange={setProject}
 							/>
+						)}
+						{!projectId && !groupId && (hasArchived || showArchived) && (
+							<Checkbox
+								checked={showArchived}
+								onChange={e => {
+									const next = e.target.checked;
+									setShowArchived(next);
+									if (!next) {
+										if (project && scopes.some(r => r.project_id === project && r.exam_status === 'archived')) {
+											setProject('');
+										}
+
+										setSelected(ids => ids.filter(id => scopes.find(r => r.id === id)?.exam_status !== 'archived'));
+									}
+								}}
+							>
+								显示已归档
+							</Checkbox>
 						)}
 						{!groupId && (
 							<RecordSelect
@@ -387,7 +435,7 @@ export function ResultOverview({projectId, groupId, onOpenExam}: {projectId?: st
 					rowSelection={{
 						selectedRowKeys: selected,
 						onChange: keys => {
-							const rows = scopes.filter(r => keys.includes(r.id));
+							const rows = availableScopes.filter(r => keys.includes(r.id));
 							const first = rows[0]?.subject;
 							setSelected(rows.filter(r => crossSubject || r.subject === first).map(r => r.id));
 						},

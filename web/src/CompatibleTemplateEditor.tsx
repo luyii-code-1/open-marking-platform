@@ -105,15 +105,143 @@ const cornerRotations: {value: CornerRotation; label: string}[] = [
 	{value: 180, label: '旋转 180°'},
 	{value: 270, label: '逆时针 90°'},
 ];
-type Trial = {image: string; candidate: string | null; selections: Record<string, string[]>; absent: boolean};
+type FiducialMode = 'anchors' | 'simple_5pt' | 'v4';
+type PositioningMarker = {
+	id: 'TL' | 'TR' | 'BR' | 'BL' | 'OR';
+	x_mm: number;
+	y_mm: number;
+	role: 'corner' | 'orientation';
+	size_mm?: number;
+};
+type ExternalPageWithPositioning = ExternalPage & {positioning_markers?: PositioningMarker[]};
+type TemplateWithPositioning = Template & {
+	fiducial_mode?: FiducialMode;
+	positioning_markers?: PositioningMarker[];
+	external_sheet?: Template['external_sheet'] & {
+		fiducial_mode?: FiducialMode;
+		positioning_mode?: FiducialMode;
+		positioning_markers?: PositioningMarker[];
+		pages: Record<string, ExternalPageWithPositioning>;
+	};
+};
+type TrialOsd = {
+	positioning_mode?: FiducialMode;
+	fiducials_detected?: number;
+	fiducials_total?: number;
+	rotated_180?: boolean;
+	skew_deg?: number;
+	code_bar?: {crc_ok?: boolean};
+};
+type Trial = {
+	image: string;
+	candidate: string | null;
+	selections: Record<string, string[]>;
+	absent: boolean;
+	fiducial_mode?: FiducialMode;
+	recognition_osd?: TrialOsd | null;
+};
 type ActiveMark =
 	| {kind: 'anchor'; index: number}
+	| {kind: 'marker'; id: PositioningMarker['id']}
 	| {kind: 'candidate'}
 	| {kind: 'candidate-cell'; col: number; digit: number}
 	| {kind: 'absent'}
 	| {kind: 'redact'; index: number}
 	| {kind: 'question'; id: string; regionIndex: number}
 	| {kind: 'choice-cell'; id: string; optionIndex: number};
+
+const fiducialModeOptions: {value: FiducialMode; label: string}[] = [
+	{value: 'anchors', label: '印刷锚点定位'},
+	{value: 'simple_5pt', label: '简单 5 点定位'},
+	{value: 'v4', label: 'V4 多点抗干扰定位'},
+];
+const markerOrder: PositioningMarker['id'][] = ['TL', 'TR', 'BR', 'BL', 'OR'];
+const markerLabels: Record<PositioningMarker['id'], string> = {
+	TL: '左上',
+	TR: '右上',
+	BR: '右下',
+	BL: '左下',
+	OR: '方向',
+};
+
+function resolveFiducialMode(template: TemplateWithPositioning): FiducialMode {
+	const raw = template.fiducial_mode || template.external_sheet?.fiducial_mode || template.external_sheet?.positioning_mode;
+	if (raw === 'v4' || raw === 'simple_5pt' || raw === 'anchors') {
+		return raw;
+	}
+
+	return template.external_sheet ? 'anchors' : 'v4';
+}
+
+function defaultSimple5ptMarkers(paper: Template['paper']): PositioningMarker[] {
+	const w = paper === 'A3' ? 420 : 210;
+	const h = 297;
+	return [
+		{
+			id: 'TL', x_mm: 7, y_mm: 7, role: 'corner', size_mm: 4.5,
+		},
+		{
+			id: 'TR', x_mm: w - 7, y_mm: 7, role: 'corner', size_mm: 4.5,
+		},
+		{
+			id: 'BR', x_mm: w - 7, y_mm: h - 7, role: 'corner', size_mm: 4.5,
+		},
+		{
+			id: 'BL', x_mm: 7, y_mm: h - 7, role: 'corner', size_mm: 4.5,
+		},
+		{
+			id: 'OR', x_mm: w - 7, y_mm: 42, role: 'orientation', size_mm: 4.5,
+		},
+	];
+}
+
+function v4ReferencePoints(paper: Template['paper']): Array<{id: string; x_mm: number; y_mm: number}> {
+	const w = paper === 'A3' ? 420 : 210;
+	const h = 297;
+	const yTop = 7;
+	const yBot = h - 5.5;
+	if (w >= 350) {
+		return [
+			{id: 'M1', x_mm: 7, y_mm: yTop},
+			{id: 'M2', x_mm: w / 2, y_mm: yTop},
+			{id: 'M3', x_mm: w - 7, y_mm: yTop},
+			{id: 'M4', x_mm: 7, y_mm: 102},
+			{id: 'M5', x_mm: w - 7, y_mm: 102},
+			{id: 'M6', x_mm: 7, y_mm: 196},
+			{id: 'M7', x_mm: w - 7, y_mm: 196},
+			{id: 'M8', x_mm: 7, y_mm: yBot},
+			{id: 'M9', x_mm: 145, y_mm: yBot},
+			{id: 'M10', x_mm: w / 2, y_mm: yBot},
+			{id: 'M11', x_mm: 275, y_mm: yBot},
+			{id: 'M12', x_mm: w - 7, y_mm: yBot},
+		];
+	}
+
+	return [
+		{id: 'M1', x_mm: 7, y_mm: yTop},
+		{id: 'M2', x_mm: w - 7, y_mm: yTop},
+		{id: 'M3', x_mm: 7, y_mm: 102},
+		{id: 'M4', x_mm: w - 7, y_mm: 102},
+		{id: 'M5', x_mm: 7, y_mm: 196},
+		{id: 'M6', x_mm: w - 7, y_mm: 196},
+		{id: 'M7', x_mm: 7, y_mm: yBot},
+		{id: 'M8', x_mm: w / 2, y_mm: yBot},
+		{id: 'M9', x_mm: w - 7, y_mm: yBot},
+	];
+}
+
+function fiducialModeLabel(mode?: string): string {
+	if (mode === 'simple_5pt') {
+		return '简单 5 点定位';
+	}
+
+	if (mode === 'v4') {
+		return 'V4 多点抗干扰定位';
+	}
+
+	return '印刷锚点定位';
+}
+
 type EditDrag = {
 	mark: ActiveMark;
 	action: 'move' | ResizeHandle;
@@ -170,6 +298,10 @@ function sameMark(a?: ActiveMark, b?: ActiveMark): boolean {
 
 	if (a.kind === 'anchor' && b.kind === 'anchor') {
 		return a.index === b.index;
+	}
+
+	if (a.kind === 'marker' && b.kind === 'marker') {
+		return a.id === b.id;
 	}
 
 	if (a.kind === 'candidate' || a.kind === 'absent') {
@@ -281,14 +413,17 @@ export function CompatibleTemplateEditor({
 	onTrialSaved,
 	persistedVersion = !!value.draft_version,
 }: Props) {
-	const profile = value.external_sheet!;
+	const template = value as TemplateWithPositioning;
+	const profile = template.external_sheet!;
+	const fiducialMode = resolveFiducialMode(template);
 	const legacyStatistics = value.statistics_sheet === true;
 	const statistics = legacyStatistics || value.statistics_mode === true;
 	const anonymous = isAnonymousCompatible(value);
 
 	const [page, setPage] = useState(1);
+	const [picking5ptIndex, setPicking5ptIndex] = useState<number | null>(null);
 	const [step, setStep] = useState(() => {
-		if (readOnly || value.questions.length > 0 || (profile.pages['1']?.anchors.length ?? 0) >= 4) {
+		if (readOnly || value.questions.length > 0 || (profile.pages['1']?.anchors.length ?? 0) >= 4 || fiducialMode !== 'anchors') {
 			return 1;
 		}
 
@@ -339,7 +474,15 @@ export function CompatibleTemplateEditor({
 	const authorizedUntil = sessionUsable ? templateAiAuthorization(workSession) : '';
 	const workApplied = sessionUsable && workSession.revision > 0;
 	const workOwnsPage = workApplied && workSession.pages.some(item => item.page === page);
-	const face = profile.pages[String(page)] ?? {anchors: []};
+	const face: ExternalPageWithPositioning = profile.pages[String(page)] ?? {anchors: []};
+	const activeMarkers = useMemo<PositioningMarker[]>(() => {
+		const raw = face.positioning_markers ?? profile.positioning_markers ?? template.positioning_markers;
+		if (Array.isArray(raw) && raw.length === 5) {
+			return raw;
+		}
+
+		return defaultSimple5ptMarkers(value.paper);
+	}, [face.positioning_markers, profile.positioning_markers, template.positioning_markers, value.paper]);
 	const reference = refs[page];
 	const hasPendingCalibration = Object.values(calibrations).some(Boolean);
 	const calibration = calibrations[page];
@@ -445,6 +588,21 @@ export function CompatibleTemplateEditor({
 				: undefined;
 		}
 
+		if (mark.kind === 'marker') {
+			const m = activeMarkers.find(item => item.id === mark.id);
+			if (!m) {
+				return undefined;
+			}
+
+			const size = m.size_mm ?? 4.5;
+			return {
+				x: round2(m.x_mm - (size / 2)),
+				y: round2(m.y_mm - (size / 2)),
+				width: size,
+				height: size,
+			};
+		}
+
 		if (mark.kind === 'candidate') {
 			const flat = (face.candidate ?? []).flat();
 			return flat.length ? enclosing(flat) : undefined;
@@ -485,6 +643,10 @@ export function CompatibleTemplateEditor({
 			return `定位块 ${mark.index + 1}`;
 		}
 
+		if (mark.kind === 'marker') {
+			return `定位点 ${markerLabels[mark.id]}（${mark.id}）`;
+		}
+
 		if (mark.kind === 'candidate') {
 			return `考号整体（${face.candidate?.length || 0} 位）`;
 		}
@@ -510,13 +672,64 @@ export function CompatibleTemplateEditor({
 		return q ? `第 ${q.number} 题 · 选项 ${String.fromCharCode(65 + mark.optionIndex)}` : '选项格';
 	}
 
-	function applyTemplateChange(patch: Partial<Template>, invalidateTrial = true) {
+	function applyTemplateChange(patch: Partial<TemplateWithPositioning>, invalidateTrial = true) {
 		change(patch);
 		if (invalidateTrial) {
 			setTrial(undefined);
 			setSessionTrialPassed({});
 			setGeometryEdited(true);
 		}
+	}
+
+	function setPositioningMarkers(nextMarkers: PositioningMarker[]) {
+		const ordered = markerOrder.map(id => nextMarkers.find(item => item.id === id)!).filter(Boolean);
+		if (ordered.length !== 5) {
+			return;
+		}
+
+		const nextFace: ExternalPageWithPositioning = {...face, positioning_markers: ordered};
+		applyTemplateChange({
+			fiducial_mode: 'simple_5pt',
+			positioning_markers: ordered,
+			layout_version: Math.max(4, value.layout_version ?? 4),
+			external_sheet: {
+				...profile,
+				fiducial_mode: 'simple_5pt',
+				positioning_markers: ordered,
+				pages: {...profile.pages, [page]: nextFace},
+			},
+		}, true);
+	}
+
+	function handleFiducialModeChange(nextMode: FiducialMode) {
+		setPicking5ptIndex(null);
+		setActiveMark(undefined);
+		if (nextMode === 'simple_5pt') {
+			const markers = (Array.isArray(template.positioning_markers) && template.positioning_markers.length === 5)
+				? template.positioning_markers
+				: defaultSimple5ptMarkers(value.paper);
+			applyTemplateChange({
+				fiducial_mode: 'simple_5pt',
+				positioning_markers: markers,
+				layout_version: Math.max(4, value.layout_version ?? 4),
+				external_sheet: {
+					...profile,
+					fiducial_mode: 'simple_5pt',
+					positioning_markers: markers,
+					pages: {...profile.pages, [page]: {...face, positioning_markers: markers}},
+				},
+			}, true);
+			return;
+		}
+
+		applyTemplateChange({
+			fiducial_mode: nextMode,
+			layout_version: nextMode === 'v4' ? Math.max(4, value.layout_version ?? 4) : value.layout_version,
+			external_sheet: {
+				...profile,
+				fiducial_mode: nextMode,
+			},
+		}, true);
 	}
 
 	function setFace(next: ExternalPage) {
@@ -940,6 +1153,16 @@ export function CompatibleTemplateEditor({
 			if (syncAnchorPattern && image) {
 				void run(() => sampleSingleAnchor(nextBox, mark.index));
 			}
+		} else if (mark.kind === 'marker') {
+			const nextMarkers = activeMarkers.map(m => m.id === mark.id
+				? {
+					...m,
+					x_mm: round2(nextBox.x + (nextBox.width / 2)),
+					y_mm: round2(nextBox.y + (nextBox.height / 2)),
+					size_mm: round2(Math.max(2, Math.min(12, nextBox.width))),
+				}
+				: m);
+			setPositioningMarkers(nextMarkers);
 		} else if (mark.kind === 'candidate') {
 			const cols = face.candidate;
 			if (!cols?.length) {
@@ -1034,7 +1257,7 @@ export function CompatibleTemplateEditor({
 			}
 
 			if (event.key === 'Delete' || event.key === 'Backspace') {
-				if (activeMark && activeMark.kind !== 'candidate-cell' && activeMark.kind !== 'choice-cell') {
+				if (activeMark && activeMark.kind !== 'candidate-cell' && activeMark.kind !== 'choice-cell' && activeMark.kind !== 'marker') {
 					event.preventDefault();
 					deleteActiveMark(activeMark);
 				}
@@ -1086,6 +1309,7 @@ export function CompatibleTemplateEditor({
 
 		setTrial(undefined);
 		setPickingCorners(false);
+		setPicking5ptIndex(null);
 		setCorners([]);
 		setActiveMark(undefined);
 		setAiImportError('');
@@ -1110,6 +1334,7 @@ export function CompatibleTemplateEditor({
 
 		setAiImportError('');
 		setActiveMark(undefined);
+		setPicking5ptIndex(null);
 		const nextRef = refs[next];
 		const nextCalibration = calibrations[next];
 		const nextNeedsCorners = Boolean(nextRef?.error && nextRef.source && !nextRef.image);
@@ -1140,7 +1365,7 @@ export function CompatibleTemplateEditor({
 			throw new Error('请先完成待校准纸面的四角校正');
 		}
 
-		if (image && !readOnly && face.anchors.length >= 4) {
+		if (image && !readOnly && fiducialMode === 'anchors' && face.anchors.length >= 4) {
 			const avoid: ImageBox[] = [
 				...(face.candidate?.length ? [enclosing(face.candidate.flat())] : []),
 				...(face.absent ? [face.absent] : []),
@@ -1374,7 +1599,7 @@ export function CompatibleTemplateEditor({
 			...layout.subjective.flatMap(s => s.regions),
 		];
 
-		if (image && scopeSet.has('anchors')) {
+		if (image && scopeSet.has('anchors') && (fiducialMode === 'anchors' || layout.anchors.length > 0)) {
 			const candidateAnchors = layout.anchors.length > 0
 				? (aiImportMode === 'replace'
 					? layout.anchors
@@ -1460,13 +1685,45 @@ export function CompatibleTemplateEditor({
 
 	type RenderMark = {key: string; box: ImageBox; kind: string; label?: string; mark?: ActiveMark};
 	const marks: RenderMark[] = [
-		...face.anchors.map((box, index) => {
-			const m: ActiveMark = {kind: 'anchor', index};
-			const b = editDrag && sameMark(editDrag.mark, m) ? editDrag.currentBox : box;
-			return {
-				key: `anchor-${index}`, box: b, kind: sameMark(activeMark, m) ? 'selected' : 'anchor', label: `定${index + 1}`, mark: m,
-			};
-		}),
+		...(fiducialMode === 'anchors'
+			? face.anchors.map((box, index) => {
+				const m: ActiveMark = {kind: 'anchor', index};
+				const b = editDrag && sameMark(editDrag.mark, m) ? editDrag.currentBox : box;
+				return {
+					key: `anchor-${index}`, box: b, kind: sameMark(activeMark, m) ? 'selected' : 'anchor', label: `定${index + 1}`, mark: m,
+				};
+			})
+			: []),
+		...(fiducialMode === 'simple_5pt'
+			? activeMarkers.map(marker => {
+				const m: ActiveMark = {kind: 'marker', id: marker.id};
+				const size = marker.size_mm ?? 4.5;
+				const defaultBox: ImageBox = {
+					x: round2(marker.x_mm - (size / 2)),
+					y: round2(marker.y_mm - (size / 2)),
+					width: size,
+					height: size,
+				};
+				const b = editDrag && sameMark(editDrag.mark, m) ? editDrag.currentBox : defaultBox;
+				return {
+					key: `marker-${marker.id}`,
+					box: b,
+					kind: sameMark(activeMark, m) ? 'selected' : 'anchor',
+					label: marker.id,
+					mark: m,
+				};
+			})
+			: []),
+		...(fiducialMode === 'v4'
+			? v4ReferencePoints(value.paper).map(pt => ({
+				key: `v4-${pt.id}`,
+				box: {
+					x: pt.x_mm - 2.25, y: pt.y_mm - 2.25, width: 4.5, height: 4.5,
+				},
+				kind: 'anchor',
+				label: pt.id,
+			}))
+			: []),
 		...(candidateEnvelope && !editGranularCell
 			? [{
 				key: 'candidate-envelope',
@@ -1545,7 +1802,7 @@ export function CompatibleTemplateEditor({
 
 	const showCanvas = !!image || marks.length > 0;
 	const facePages = Array.from({length: value.sides}, (_, idx) => idx + 1);
-	const faceStatuses = facePages.map(p => {
+	const rawFaceStatuses = facePages.map(p => {
 		const status = compatibleFaceStatus({
 			template: value,
 			page: p,
@@ -1558,16 +1815,60 @@ export function CompatibleTemplateEditor({
 			return {...status, badgeText: workPage.laid_out ? '题区已提交' : workPage.calibrated ? '识别题区中' : '等待 AI 校准', badgeColor: 'processing'};
 		}
 
-		return calibrations[p]
-			? {
+		if (calibrations[p]) {
+			return {
 				...status, hasSource: true, hasRectified: false, hasError: false, calibrated: false, trialState: 'pending' as const, badgeText: '待校准四角', badgeColor: 'processing',
-			}
-			: status;
+			};
+		}
+
+		if (fiducialMode !== 'anchors') {
+			const adjustedCalibrated = !status.needsCandidate && (value.sides === 1 ? status.questionCount > 0 : true);
+			const nextBadge = status.hasError
+				? '需手动校正'
+				: status.needsCandidate
+					? '缺考号区'
+					: status.questionCount === 0 && value.sides === 1
+						? '待导入题目'
+						: status.trialState === 'passed'
+							? `试扫通过 · ${status.questionCount}题`
+							: status.trialState === 'recorded'
+								? `已有试扫 · ${status.questionCount}题`
+								: `待试扫 · ${status.questionCount}题`;
+			const nextColor = status.hasError || status.needsCandidate
+				? 'warning'
+				: status.questionCount === 0 && value.sides === 1
+					? 'processing'
+					: status.trialState === 'passed'
+						? 'green'
+						: status.trialState === 'recorded'
+							? 'blue'
+							: 'orange';
+			return {
+				...status,
+				calibrated: adjustedCalibrated,
+				badgeText: nextBadge,
+				badgeColor: nextColor,
+			};
+		}
+
+		return status;
 	});
+	const faceStatuses = rawFaceStatuses;
 	const currentFaceStatus = faceStatuses.find(item => item.page === page) || faceStatuses[0];
 	const otherPage = value.sides === 2 ? (page === 1 ? 2 : 1) : undefined;
 	const otherFaceStatus = otherPage ? faceStatuses.find(item => item.page === otherPage) : undefined;
-	const trialBlockers = compatibleTrialBlockers(value, refs).filter(item => !calibrations[item.page]);
+	const rawTrialBlockers = compatibleTrialBlockers(value, refs).filter(item => {
+		if (calibrations[item.page]) {
+			return false;
+		}
+
+		if (fiducialMode !== 'anchors' && item.reason.includes('定位块')) {
+			return false;
+		}
+
+		return true;
+	});
+	const trialBlockers = [...rawTrialBlockers];
 	for (const status of faceStatuses) {
 		if (calibrations[status.page]) {
 			trialBlockers.push({page: status.page, label: status.label, reason: status.label + '尚未完成四角校准'});
@@ -1589,7 +1890,7 @@ export function CompatibleTemplateEditor({
 		{
 			title: 'AI 题区识别与微调',
 			disabled: !!calibration,
-			description: `${pageQuestions.length} 题${face.anchors.length < 4 ? ' · 缺定位块' : ''}`,
+			description: `${pageQuestions.length} 题${fiducialMode === 'anchors' && face.anchors.length < 4 ? ' · 缺定位块' : ''}`,
 		},
 		{
 			title: '试扫核验',
@@ -1781,6 +2082,15 @@ export function CompatibleTemplateEditor({
 									}
 								}} />}
 						</Space>
+						<Form.Item label='定位方式' style={{marginTop: 12, marginBottom: 0}}>
+							<Select<FiducialMode>
+								aria-label='定位方式'
+								disabled={blocked}
+								value={fiducialMode}
+								options={fiducialModeOptions}
+								onChange={handleFiducialModeChange}
+							/>
+						</Form.Item>
 					</Form>
 					{!readOnly && <>
 						{!calibration && <Typography.Paragraph type='secondary' className='compatible-tools'>
@@ -2025,13 +2335,37 @@ export function CompatibleTemplateEditor({
 
 					<div className='compatible-tools'>
 						<Space wrap size={[6, 6]}>
-							<Tag color={face.anchors.length >= 4 ? 'purple' : 'orange'}>定位块 {face.anchors.length}</Tag>
+							{fiducialMode === 'anchors' && <Tag color={face.anchors.length >= 4 ? 'purple' : 'orange'}>定位块 {face.anchors.length}</Tag>}
+							{fiducialMode === 'simple_5pt' && <Tag color='purple'>简单 5 点定位</Tag>}
+							{fiducialMode === 'v4' && <Tag color='purple'>V4 多点定位</Tag>}
 							{!anonymous && page === 1 && <Tag color={face.candidate?.length === value.candidate_length ? 'green' : 'orange'}>
 								考号 {face.candidate?.length || 0} / {value.candidate_length} 位
 							</Tag>}
 							{!statistics && page === 1 && <Tag color={face.absent ? 'green' : 'default'}>缺考 {face.absent ? '已标定' : '未标定'}</Tag>}
 							<Tag color='blue'>本面 {pageQuestions.length} 题</Tag>
 							{(face.redact_regions?.length ?? 0) > 0 && <Tag color='volcano'>身份遮挡 {face.redact_regions?.length} 处</Tag>}
+							{!readOnly && fiducialMode === 'simple_5pt' && (
+								<>
+									<Button
+										size='small'
+										type={picking5ptIndex !== null ? 'primary' : 'default'}
+										disabled={blocked || !image}
+										onClick={() => setPicking5ptIndex(prev => prev === null ? 0 : null)}
+									>
+										{picking5ptIndex === null ? '画布标定 5 点' : `点击定位：${markerLabels[markerOrder[picking5ptIndex]]}`}
+									</Button>
+									<Button
+										size='small'
+										disabled={blocked}
+										onClick={() => {
+											setPicking5ptIndex(null);
+											setPositioningMarkers(defaultSimple5ptMarkers(value.paper));
+										}}
+									>
+										恢复默认 5 点
+									</Button>
+								</>
+							)}
 							{!readOnly && (
 								<Button
 									size='small'
@@ -2052,7 +2386,7 @@ export function CompatibleTemplateEditor({
 									+ 身份遮挡区
 								</Button>
 							)}
-							{!readOnly && face.anchors.length >= 4 && !!image && <Button size='small' disabled={blocked} onClick={() => void run(() => rectifyPage('anchors'))}>按定位块再拉正</Button>}
+							{!readOnly && fiducialMode === 'anchors' && face.anchors.length >= 4 && !!image && <Button size='small' disabled={blocked} onClick={() => void run(() => rectifyPage('anchors'))}>按定位块再拉正</Button>}
 						</Space>
 					</div>
 
@@ -2140,11 +2474,11 @@ export function CompatibleTemplateEditor({
 						{otherFaceStatus && !otherFaceStatus.calibrated && (
 							<Button onClick={() => switchPage(otherFaceStatus.page)}>前往{otherFaceStatus.label}标定</Button>
 						)}
-						<Button type='primary' disabled={busy || disabled || face.anchors.length < 4 || !value.questions.length} onClick={() => goStep(2)}>下一步：试扫核验</Button>
+						<Button type='primary' disabled={busy || disabled || (fiducialMode === 'anchors' && face.anchors.length < 4) || !value.questions.length} onClick={() => goStep(2)}>下一步：试扫核验</Button>
 					</div>
-					{(face.anchors.length < 4 || !value.questions.length) && (
+					{((fiducialMode === 'anchors' && face.anchors.length < 4) || !value.questions.length) && (
 						<Typography.Text type='secondary' className='compatible-step-hint'>
-							{face.anchors.length < 4 ? '本面至少需要 4 个有效定位块才能进入试扫。' : '请先通过 AI JSON 导入题目，再进入试扫核验。'}
+							{fiducialMode === 'anchors' && face.anchors.length < 4 ? '本面至少需要 4 个有效定位块才能进入试扫。' : '请先通过 AI JSON 导入题目，再进入试扫核验。'}
 						</Typography.Text>
 					)}
 				</>}
@@ -2243,13 +2577,30 @@ export function CompatibleTemplateEditor({
 						{!statistics && (activeMark.kind === 'question' || activeMark.kind === 'choice-cell') && (
 							<Button size='small' onClick={() => settings(activeMark.id)}>题目设置</Button>
 						)}
-						{activeMark.kind !== 'candidate-cell' && activeMark.kind !== 'choice-cell' && <Button size='small' danger onClick={() => deleteActiveMark(activeMark)}>删除此标记</Button>}
+						{activeMark.kind !== 'candidate-cell' && activeMark.kind !== 'choice-cell' && activeMark.kind !== 'marker' && <Button size='small' danger onClick={() => deleteActiveMark(activeMark)}>删除此标记</Button>}
 						<Button size='small' onClick={() => setActiveMark(undefined)}>取消选中</Button>
 					</Space>
 				</div>}
 				{trial && <Alert className='compatible-tools' showIcon type='success' message='请核对本面试扫结果（当前显示自动校正图）'
-					description={<div>{!anonymous && page === 1 && <div>考号 {trial.candidate || '未识读'}{!statistics && trial.absent ? ' · 缺考' : ''}</div>}
-						{Object.entries(trial.selections).map(([id, choices]) => <Tag key={id}>第 {value.questions.find(q => q.id === id)?.number} 题 {choices.join('') || '空白'}</Tag>)}</div>}
+					description={<div>
+						{trial.recognition_osd && (
+							<div style={{marginBottom: 4}}>
+								{fiducialModeLabel(trial.recognition_osd.positioning_mode || trial.fiducial_mode || fiducialMode)}
+								{typeof trial.recognition_osd.fiducials_total === 'number' && ` · 命中 ${trial.recognition_osd.fiducials_detected ?? 0}/${trial.recognition_osd.fiducials_total}`}
+								{trial.recognition_osd.rotated_180 ? ' · 已 180° 纠偏' : ''}
+								{typeof trial.recognition_osd.skew_deg === 'number' && Math.abs(trial.recognition_osd.skew_deg) >= 0.2 ? ` · 偏斜 ${trial.recognition_osd.skew_deg}°` : ''}
+								{trial.recognition_osd.code_bar && (trial.recognition_osd.code_bar.crc_ok ? ' · 页面核验通过' : ' · 页面核验未通过')}
+							</div>
+						)}
+						{!anonymous && page === 1 && <div>考号 {trial.candidate || '未识读'}{!statistics && trial.absent ? ' · 缺考' : ''}</div>}
+						<Space wrap size={[4, 4]} style={{marginTop: 4}}>
+							{Object.entries(trial.selections).map(([id, choices]) => {
+								const q = value.questions.find(item => item.id === id);
+								const color = choices.length === 0 ? 'orange' : (q?.type === 'single' && choices.length > 1 ? 'red' : undefined);
+								return <Tag key={id} color={color}>第 {q?.number} 题 {choices.join('') || '空白'}</Tag>;
+							})}
+						</Space>
+					</div>}
 					action={<Space direction='vertical' size={6}>
 						{!readOnly && !(statistics && profile.mode === 'blank') && <Button type='primary' size='small' disabled={blocked} onClick={() => void run(() => adoptCorrectedImage(trial.image, '已引用自动校正图作为当前底图，可导出给 AI 或继续微调'))}>引用此校正图</Button>}
 						<Button size='small' onClick={() => setTrial(undefined)}>返回预览</Button>
@@ -2263,7 +2614,7 @@ export function CompatibleTemplateEditor({
 								}
 							}} />}
 						<svg role='img' aria-label='题卡标定区域' viewBox={`0 0 ${width} ${height}`}
-							className={correcting ? 'compatible-draw' : canEditOnCanvas ? 'compatible-edit' : ''}
+							className={(correcting || picking5ptIndex !== null) ? 'compatible-draw' : canEditOnCanvas ? 'compatible-edit' : ''}
 							onPointerDown={event => {
 								if (blocked || trial) {
 									return;
@@ -2286,6 +2637,21 @@ export function CompatibleTemplateEditor({
 								}
 
 								if (canEditOnCanvas) {
+									if (picking5ptIndex !== null && fiducialMode === 'simple_5pt') {
+										const [px, py] = point(event);
+										const targetId = markerOrder[picking5ptIndex];
+										const updated = activeMarkers.map(m => m.id === targetId
+											? {
+												...m,
+												x_mm: round2(Math.max(0.5, Math.min(width - 0.5, px))),
+												y_mm: round2(Math.max(0.5, Math.min(height - 0.5, py))),
+											}
+											: m);
+										setPositioningMarkers(updated);
+										setPicking5ptIndex(picking5ptIndex >= 4 ? null : picking5ptIndex + 1);
+										return;
+									}
+
 									setActiveMark(undefined);
 								}
 							}}

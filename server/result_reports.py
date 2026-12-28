@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 from .db import connect, find, get, objects
 from .dependencies import user, require
+from .exam_status import project_views
 from .result_filters import (STATUS_NAMES, ResultFilters, has_answer, question_export_scope,
                              result_filter_query, unique_answer_rows)
 from .merged_questions import label as question_label
@@ -21,7 +22,7 @@ REPORT_NAMES = {'items':'小题分', 'averages':'小题平均分对比', 'questi
 
 
 @router.get('/class-catalog')
-def class_catalog(current=Depends(user)):
+def class_catalog(include_archived: bool = True, current=Depends(user)):
     import json
     from .cache import cached_json
     uid = 'admin' if current['role'] == 'admin' else current['id']
@@ -44,15 +45,19 @@ def class_catalog(current=Depends(user)):
             admin=current['role'] in ('admin','manager')
             ctx=None if admin else resolve_teacher_permissions(db,current['id'])
             visible=None if admin else result_groups(db,current['id'],ctx=ctx)
-            exams=[p for p in reversed(objects(db,'projects')) if p.get('category')!='statistics']
+            all_projects=objects(db,'projects')
+            all_subjects_list=objects(db,'subjects')
+            all_groups_list=objects(db,'groups')
+            status_map={p['id']:p for p in project_views(db,all_projects,all_subjects_list,all_groups_list)}
+            exams=[p for p in reversed(all_projects) if p.get('category')!='statistics']
             exam_ids={p['id'] for p in exams}
-            subjects={s['id']:s for s in objects(db,'subjects') if s.get('project_id') in exam_ids}
+            subjects={s['id']:s for s in all_subjects_list if s.get('project_id') in exam_ids}
             classes={c['id']:c for c in objects(db,'classes')}
             students={s['id']:s for s in objects(db,'students')}
             grades={g['id']:g['name'] for g in objects(db,'grades')}
             school_names=school_tag_names(db)
             all_groups=[
-                card for card in objects(db,'groups')
+                card for card in all_groups_list
                 if card.get('template_id') and (visible is None or card['id'] in visible) and card.get('subject_id') in subjects
             ]
             unpublished_gids=[card['id'] for card in all_groups if not card.get('frozen')]
@@ -106,10 +111,14 @@ def class_catalog(current=Depends(user)):
                     schools=entity_school_tags(cls.get('tags',[]),school_names)
                     all_subj=cls.get('class_type')!='teaching' and (admin or ctx.all_subjects_for_class(cid))
                     rows.append({'id':cid,'name':cls['name'],'grade':grade,'grade_id':cls.get('grade_id'),'schools':schools,'all_subjects':all_subj,'class_type':cls.get('class_type','administrative'),'subject':cls.get('subject')})
-                projects.append({'id':project['id'],'name':project['name'],'school_tags':list(project.get('school_tags') or []),'cards':selected,'classes':sorted(rows,key=lambda c:(str(c['grade'] or ''),c['name']))})
+                pview=status_map.get(project['id'],{})
+                projects.append({'id':project['id'],'name':project['name'],'school_tags':list(project.get('school_tags') or []),'exam_status':pview.get('exam_status','in_progress'),'exam_status_mode':pview.get('exam_status_mode','auto'),'cards':selected,'classes':sorted(rows,key=lambda c:(str(c['grade'] or ''),c['name']))})
             return {'projects':projects}
 
-    return cached_json('analysis-class-catalog-v1', cache_key, domains, 180, _compute)
+    data = cached_json('analysis-class-catalog-v2', cache_key, domains, 180, _compute)
+    if not include_archived:
+        return {'projects': [p for p in data['projects'] if p.get('exam_status') != 'archived']}
+    return data
 
 
 @dataclass

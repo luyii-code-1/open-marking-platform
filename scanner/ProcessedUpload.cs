@@ -250,7 +250,8 @@ public sealed partial class ApiClient
 
         var localCandidate = NodeStr(uploadManifest, "candidate_number");
         var remoteCandidate = Str(existingPage, "candidate_number");
-        if (localCandidate != null && localCandidate != remoteCandidate)
+        var localHasValidCandidate = !string.IsNullOrEmpty(localCandidate) && !localCandidate.Contains('?') && localCandidate.All(c => c is >= '0' and <= '9');
+        if (localHasValidCandidate && !string.IsNullOrEmpty(remoteCandidate) && localCandidate != remoteCandidate)
             throw new ApiException(409, "云端已有该页记录且与本地准考证号不一致，已保留本地编辑，请先在管理后台核查云端记录。");
 
         var localAbsent = NodeBool(uploadManifest, "absent_mark");

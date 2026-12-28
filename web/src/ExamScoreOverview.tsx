@@ -23,6 +23,7 @@ import {ExamName} from './ExamName';
 import {Button} from './Button';
 import {ListActionButton} from './ListActions';
 import {cardMetrics, SingleSubjectOverview} from './SingleSubjectOverview';
+import {resultViewPath} from './examNavigation';
 import {useResource, type Row} from './api';
 
 type ProgressCounts = {
@@ -148,11 +149,13 @@ export function ExamScoreOverview({
 	renderCard,
 	initialGroupId,
 	onFocusGroup,
+	onOpenAll,
 }: {
 	projectId: string;
 	detailsFirst?: boolean;
 	initialGroupId?: string;
 	onFocusGroup?: (id?: string) => void;
+	onOpenAll?: () => void;
 	renderCard?: (card: Row, cards: Row[]) => ReactNode;
 }) {
 	const [schoolFilter, setSchoolFilter] = useState('');
@@ -264,10 +267,51 @@ export function ExamScoreOverview({
 								{data.subjects.length > 0 && (
 									<Card size='small' title='分科成绩'>
 										<div className='results-subject-grid'>
+											<article
+												className='results-subject-card'
+												style={{
+													borderColor: 'var(--ant-color-primary-border, #91caff)',
+													background: 'var(--ant-color-primary-bg, #f0f7ff)',
+												}}
+											>
+												<div className='results-subject-title'>
+													<h3>全科</h3>
+													<Tag color={data.unpublished_count ? 'orange' : 'green'}>
+														{data.unpublished_count ? `${data.unpublished_count} 张未发布` : '全部已发布'}
+													</Tag>
+												</div>
+												<p>{data.subject_count} 科 · {data.card_count} 张题卡</p>
+												<dl className='results-metrics'>
+													<div><dt>参考学生</dt><dd>{data.total_summary.records}<small> 人</small></dd></div>
+													<div><dt>已结分 / 应考</dt><dd>{data.total_summary.completed} / {data.total_summary.papers}</dd></div>
+												</dl>
+												<ListActionButton
+													type='primary'
+													onClick={() => {
+														if (onOpenAll) {
+															onOpenAll();
+														} else {
+															window.location.hash = resultViewPath('details', projectId);
+														}
+													}}
+												>
+													查看全科成绩
+												</ListActionButton>
+											</article>
 											{data.subjects.map(row => <article key={row.group_id} className='results-subject-card'>
 												<div className='results-subject-title'><h3>{row.subject_name}<small>{row.grade_name}</small></h3><Tag color={row.published ? 'green' : 'orange'}>{row.published ? '已发布' : '未发布'}</Tag></div>
 												<p>{row.group_name}</p>
 												<dl className='results-metrics'><div><dt>平均分</dt><dd>{row.average ?? '—'}<small> / {row.full_score}</small></dd></div><div><dt>已结分 / 应考</dt><dd>{row.completed} / {row.records}</dd></div></dl>
+												{Array.isArray(row.section_subtotals) && row.section_subtotals.length > 0 && (
+													<dl className='results-metrics' style={{marginTop: -6}}>
+														{row.section_subtotals.map((sec: Row) => (
+															<div key={sec.key}>
+																<dt>{sec.label}均分</dt>
+																<dd>{sec.average ?? '—'}<small> / {sec.full_score}</small></dd>
+															</div>
+														))}
+													</dl>
+												)}
 												<details><summary>更多统计</summary><dl className='results-metrics'>{[['中位数', row.median], ['最高分', row.maximum], ['最低分', row.minimum], ['统计样本', row.analyzed], ['标准差', row.standard_deviation], ['及格率', row.pass_rate == null ? null : row.pass_rate + '%']].map(([label, value]) => <div key={String(label)}><dt>{label}</dt><dd>{value ?? '—'}</dd></div>)}</dl></details>
 												<ListActionButton type='primary' onClick={() => setFocusGroupId(row.group_id)}>查看成绩明细</ListActionButton>
 											</article>)}

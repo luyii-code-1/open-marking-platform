@@ -7,7 +7,7 @@ const sanitizeUrl=`data:text/javascript;base64,${Buffer.from(sanitizeOut).toStri
 const source=await readFile(new URL('../src/sheetRegions.ts',import.meta.url),'utf8')
 const {outputText}=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}})
 const patched=outputText.replace("'./sanitizeRichHtml'",JSON.stringify(sanitizeUrl))
-const {forbiddenRegion,forbiddenConflict,noteRegion,columnBounds,trimNoteHtml,subjectiveRequiredHeightMm,subjectiveInsetXMm,subjectiveRichTopPadMm,computeAutoForbiddenRegions,syncAutoForbiddenRegions,moveLinkedSplitRegions,createFreshSubjectiveRegion,resolveRegionConfig,syncSubjectiveQuestionHeights}=await import(`data:text/javascript;base64,${Buffer.from(patched).toString('base64')}`)
+const {forbiddenRegion,forbiddenConflict,noteRegion,columnBounds,trimNoteHtml,subjectiveRequiredHeightMm,subjectiveInsetXMm,subjectiveRichTopPadMm,computeAutoForbiddenRegions,syncAutoForbiddenRegions,moveLinkedSplitRegions,createFreshSubjectiveRegion,resolveRegionConfig,syncSubjectiveQuestionHeights,initialNoteRegion,isOverlayNote,fitLineModeHeightMm,snapLineFillResize,LINE_BOTTOM_PAD}=await import(`data:text/javascript;base64,${Buffer.from(patched).toString('base64')}`)
 const template={paper:'A3',sheet_columns:3,questions:[],forbidden_regions:[]}
 const col1=columnBounds(template,1,20)
 const area=forbiddenRegion(template,1,{x:20,y:120},{x:500,y:500})
@@ -141,4 +141,96 @@ assert.equal(cfg1.image_asset_id, undefined)
 const syncedMulti = syncSubjectiveQuestionHeights({ paper: 'A4', sides: 1, font_size: 8, leading: 24, questions: [multiRegionQ] }, new Set(['q18']))
 assert.notEqual(syncedMulti.questions[0].regions[0].height, syncedMulti.questions[0].regions[1].height)
 
-console.log('Full-width forbidden regions, independent subjective regions, and linked split drag passed')
+// initialNoteRegion defaults explicitly to overlay: false (占位式) while legacy omitted overlay stays overlay
+const newNote = initialNoteRegion(a4Tpl, 1, 'n-new')
+assert.equal(newNote.overlay, false)
+assert.equal(isOverlayNote(newNote), false)
+assert.equal(isOverlayNote({ overlay: true }), true)
+assert.equal(isOverlayNote({}), true)
+
+// Line mode exact height fitting & snapLineFillResize (top & bottom)
+const lineTpl = { paper: 'A4', sides: 1, layout_version: 4, font_size: 8, leading: 24, questions: [] }
+const fixedLineH = fitLineModeHeightMm(lineTpl, { number: 19, show_number: false, note: '', style: 'line', line_fill: false, lines: 5, line_spacing: 8.5 }, 186)
+assert.equal(fixedLineH, 2.0 + 5 * 8.5 + LINE_BOTTOM_PAD)
+const fixedLineWithNumH = fitLineModeHeightMm(lineTpl, { number: 19, show_number: true, note: '', style: 'line', line_fill: false, lines: 5, line_spacing: 8.5 }, 186)
+assert.equal(fixedLineWithNumH, 6.0 + 5 * 8.5 + LINE_BOTTOM_PAD)
+assert.equal(subjectiveRequiredHeightMm(lineTpl, { number: 19, show_number: true, note: '', style: 'line', line_fill: false, lines: 5, line_spacing: 8.5 }, 186), fixedLineWithNumH)
+
+const lineFillQ = {
+  id: 'q-lf',
+  number: 20,
+  type: 'subjective',
+  style: 'line',
+  line_fill: true,
+  line_spacing: 8.5,
+  show_number: false,
+  note: '',
+  regions: [{ page: 1, x: 12, y: 100, width: 186, height: 50, style: 'line', line_fill: true, line_spacing: 8.5, show_number: false }],
+}
+const snappedBot = snapLineFillResize(lineTpl, lineFillQ, 0, { ...lineFillQ.regions[0], height: 50 }, 'bottom')
+assert.equal(snappedBot.y, 100)
+assert.equal(snappedBot.height, 2.0 + 6 * 8.5 + LINE_BOTTOM_PAD)
+const snappedTop = snapLineFillResize(lineTpl, lineFillQ, 0, { ...lineFillQ.regions[0], y: 120, height: 50 }, 'top')
+assert.equal(Math.round((snappedTop.y + snappedTop.height) * 1000) / 1000, 170)
+assert.equal(snappedTop.height, 2.0 + 6 * 8.5 + LINE_BOTTOM_PAD)
+const snappedTopClamped = snapLineFillResize(lineTpl, lineFillQ, 0, { ...lineFillQ.regions[0], y: 100, height: 50 }, 'top')
+assert.equal(Math.round((snappedTopClamped.y + snappedTopClamped.height) * 1000) / 1000, 150)
+assert.equal(snappedTopClamped.height, 2.0 + 5 * 8.5 + LINE_BOTTOM_PAD)
+
+// syncSubjectiveQuestionHeights preserves custom taller height when not fitting line height
+const tallQ = {
+  id: 'q-tall',
+  number: 21,
+  type: 'subjective',
+  style: 'line',
+  line_fill: false,
+  lines: 3,
+  line_spacing: 8.5,
+  show_number: false,
+  regions: [{ page: 1, x: 12, y: 100, width: 186, height: 120, min_height: 120, style: 'line', line_fill: false, lines: 3, line_spacing: 8.5, show_number: false }],
+}
+const keptTall = syncSubjectiveQuestionHeights({ ...lineTpl, questions: [tallQ] }, new Set(['q-tall']))
+assert.equal(keptTall.questions[0].regions[0].height, 120)
+const fittedTall = syncSubjectiveQuestionHeights({ ...lineTpl, questions: [tallQ] }, new Set(['q-tall']), { fitLineHeight: true, fitRegionIndex: 0 })
+assert.equal(fittedTall.questions[0].regions[0].height, 2.0 + 3 * 8.5 + LINE_BOTTOM_PAD)
+
+// moveLinkedSplitRegions preserves ALL region config fields for single drag and multi-segment split/merge
+const richSingleQ = {
+  id: 'q-cfg',
+  number: 22,
+  type: 'subjective',
+  regions: [{
+    page: 1, x: 12, y: 120, width: 194, height: 40,
+    style: 'rich', line_fill: false, line_spacing: 9, lines: 4, show_number: true,
+    note: '保留说明', content_html: '<p>保留题干</p>', image_asset_id: 'img-keep', image_box: { x: 2, y: 10, width: 40, height: 20 },
+  }],
+}
+const a3Tpl = { paper: 'A3', sides: 2, sheet_columns: 2, layout_version: 4, auto_split_across_pages: true, questions: [richSingleQ], forbidden_regions: [] }
+const movedSingle = moveLinkedSplitRegions(a3Tpl, richSingleQ, 0, { ...richSingleQ.regions[0], x: 214, y: 40 }, false)
+assert.equal(movedSingle.length, 1)
+assert.equal(movedSingle[0].x, 214)
+assert.equal(movedSingle[0].y, 40)
+assert.equal(movedSingle[0].style, 'rich')
+assert.equal(movedSingle[0].line_spacing, 9)
+assert.equal(movedSingle[0].lines, 4)
+assert.equal(movedSingle[0].show_number, true)
+assert.equal(movedSingle[0].note, '保留说明')
+assert.equal(movedSingle[0].content_html, '<p>保留题干</p>')
+assert.equal(movedSingle[0].image_asset_id, 'img-keep')
+assert.deepEqual(movedSingle[0].image_box, { x: 2, y: 10, width: 40, height: 20 })
+
+const splitWithCfg = {
+  ...q17,
+  regions: [
+    { ...q17.regions[0], style: 'line', line_fill: true, line_spacing: 7.5, show_number: true, note: '跨页说明' },
+    q17.regions[1],
+  ],
+}
+const movedSplitCfg = moveLinkedSplitRegions(splitTpl, splitWithCfg, 0, { ...splitWithCfg.regions[0], y: 190 }, false)
+assert.equal(movedSplitCfg.length, 2)
+assert.equal(movedSplitCfg[0].style, 'line')
+assert.equal(movedSplitCfg[0].line_spacing, 7.5)
+assert.equal(movedSplitCfg[0].show_number, true)
+assert.equal(movedSplitCfg[0].note, '跨页说明')
+
+console.log('Full-width forbidden regions, independent subjective regions, line fit, default note overlay, and linked split drag passed')

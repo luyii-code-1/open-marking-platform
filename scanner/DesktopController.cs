@@ -8,6 +8,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.Data.Sqlite;
 using NAPS2.Scan;
 using FileDialog=Microsoft.Win32.OpenFileDialog;
 
@@ -325,6 +326,7 @@ public sealed class DesktopController : IDisposable
                 uploadable_batch_ids=normalPlan.Units.Select(unit=>unit.BatchId).ToArray(),
                 remaining_pending_sheets=normalPlan.RemainingPendingSheets,
                 confirmed_sheets=normalPlan.ConfirmedSheets,
+                anomaly_sheets=normalPlan.AnomalySheets,
                 skipped=normalPlan.Skipped,
             },
             group_sync_error=remoteSnapshot?.Error??"",
@@ -1114,8 +1116,7 @@ public sealed class DesktopController : IDisposable
                     throw new InvalidOperationException("已人工更正的答卷请在核对界面编辑。");
                 await Recognize(retryBatch,retryPage);
                 if(!_queue.Pages(retryBatch.Id).Any(p=>p.Status=="blocked")){
-                    try{_queue.PairLocally(retryBatch);}
-                    catch(InvalidOperationException error){Freeze(retryBatch,error.Message);throw;}
+                    TryPairLocallyWithAnomalySupport(retryBatch, throwOnIncomplete: true);
                 }
                 return State(args);
             case "exclude":
@@ -1191,6 +1192,204 @@ public sealed class DesktopController : IDisposable
         if(batch.CaptureMode=="duplex")DuplexOrder.RequireComplete(batch,_queue.Pages(batch.Id));
         return false;
     }
+    private static bool IsFatalPositioningError(string? failureCode, string? message)
+    {
+        if (!string.IsNullOrWhiteSpace(failureCode))
+        {
+            if (QualityReport.IsFatalIssue(failureCode) || failureCode is "low_dpi") return true;
+            if (failureCode is "blur" or "blurry" or "candidate_issue" or "unmatched_candidate" or "duplicate_candidate" or "missing_subject_tag")
+                return false;
+        }
+        if (string.IsNullOrWhiteSpace(message)) return false;
+        var text = message.Trim();
+        // Explicit non-positioning issues never halt capture.
+        if (text.Contains("准考证", StringComparison.Ordinal)
+            || text.Contains("考号", StringComparison.Ordinal)
+            || text.Contains("填涂", StringComparison.Ordinal)
+            || text.Contains("选科", StringComparison.Ordinal)
+            || text.Contains("客观题", StringComparison.Ordinal)
+            || text.Contains("重号", StringComparison.Ordinal)
+            || text.Contains("重复扫描", StringComparison.Ordinal)
+            || text.Contains("可能模糊", StringComparison.Ordinal)
+            || text.Contains("candidate", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("roster", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        return text.Contains("定位", StringComparison.Ordinal)
+            || text.Contains("对齐", StringComparison.Ordinal)
+            || text.Contains("角标", StringComparison.Ordinal)
+            || text.Contains("二维码", StringComparison.Ordinal)
+            || text.Contains("纸型", StringComparison.Ordinal)
+            || text.Contains("错印", StringComparison.Ordinal)
+            || text.Contains("错面", StringComparison.Ordinal)
+            || text.Contains("错卡", StringComparison.Ordinal)
+            || text.Contains("翻面", StringComparison.Ordinal)
+            || text.Contains("版本", StringComparison.Ordinal)
+            || text.Contains("无法解码", StringComparison.Ordinal)
+            || text.Contains("损坏", StringComparison.Ordinal)
+            || text.Contains("分辨率", StringComparison.Ordinal)
+            || text.Contains("像素", StringComparison.Ordinal)
+            || text.Contains("尺寸", StringComparison.Ordinal)
+            || text.Contains("marker", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("fiducial", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("rectif", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("homograph", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("resolution", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("qr", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("decode", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private (string[] Reasons, bool CandidateIssue, bool UnmatchedCandidate, string CandidateStatus) EvaluateRecognitionAnomalies(
+        BatchRow batch, PageRow page, JsonElement result)
+    {
+        var reasons = new List<string>();
+        bool candidateIssue = false;
+        bool unmatched = false;
+        string candidateStatus = "";
+
+        if (OnlineWorkspace.HasBlurOnlyQualityReport(page.QualityJson))
+        {
+            reasons.Add("页面可能模糊");
+        }
+        if (result.ValueKind == JsonValueKind.Object)
+        {
+            if (result.TryGetProperty("warnings", out var warnEl) && warnEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var w in warnEl.EnumerateArray())
+                {
+                    var text = w.ValueKind == JsonValueKind.String ? w.GetString() : w.ToString();
+                    if (!string.IsNullOrWhiteSpace(text) && !reasons.Contains(text)) reasons.Add(text);
+                }
+            }
+            if (result.TryGetProperty("uncertain_marks", out var umEl) && umEl.ValueKind == JsonValueKind.Object)
+            {
+                reasons.Add("客观题或填涂结果存在不确定项");
+            }
+            else if (result.TryGetProperty("uncertain_marks", out var umArr) && umArr.ValueKind == JsonValueKind.Array && umArr.GetArrayLength() > 0)
+            {
+                reasons.Add("客观题或填涂结果存在不确定项");
+            }
+        }
+
+        if (page.Side == "front" && !batch.StatisticsSheet)
+        {
+            var candidate = Text(result, "candidate_number").Trim();
+            var expectedLen = OnlineWorkspace.CandidateLength(batch.TemplateJson);
+            if (string.IsNullOrEmpty(candidate) || candidate.All(c => c == '?'))
+            {
+                candidateIssue = true;
+                unmatched = true;
+                candidateStatus = "blank";
+                reasons.Add("准考证号未填涂（空白）");
+            }
+            else if (!OnlineWorkspace.ValidCandidateNumber(candidate, expectedLen))
+            {
+                candidateIssue = true;
+                unmatched = true;
+                candidateStatus = "invalid";
+                reasons.Add($"准考证号缺填、多涂或位数不符（当前识读：{candidate}）");
+            }
+            else if (_packages.TryGetValue(batch.ProjectId, out var pkg)
+                     && pkg.TryGetProperty("groups", out var groupsEl))
+            {
+                var group = groupsEl.EnumerateArray().FirstOrDefault(g => Text(g, "id") == batch.GroupId);
+                if (group.ValueKind == JsonValueKind.Object)
+                {
+                    var directory = OnlineWorkspace.ReadRoster(group);
+                    if (directory.Count > 0 && !directory.ContainsKey(candidate))
+                    {
+                        candidateIssue = true;
+                        unmatched = true;
+                        candidateStatus = "not_in_school";
+                        reasons.Add($"准考证号 {candidate} 未在全校学生库中匹配到");
+                    }
+                    var sameGroupDup = (group.TryGetProperty("confirmed_candidates", out var known)
+                                        && known.ValueKind == JsonValueKind.Array
+                                        && known.EnumerateArray().Any(s => s.GetString() == candidate))
+                                       || _queue.HasPairedCandidate(batch, candidate);
+                    var otherGroupDup = !string.IsNullOrEmpty(batch.SubjectId) && groupsEl.EnumerateArray()
+                        .Where(g => Text(g, "subject_id") == batch.SubjectId && Text(g, "id") != batch.GroupId)
+                        .Any(g => g.TryGetProperty("confirmed_candidates", out var ok)
+                                  && ok.ValueKind == JsonValueKind.Array
+                                  && ok.EnumerateArray().Any(s => s.GetString() == candidate));
+                    if (sameGroupDup || otherGroupDup)
+                    {
+                        candidateIssue = true;
+                        if (candidateStatus.Length == 0) candidateStatus = "duplicate";
+                        reasons.Add($"准考证号 {candidate} 存在重复扫描（同科/同批已有答卷）");
+                    }
+                }
+            }
+        }
+
+        return (reasons.Distinct().ToArray(), candidateIssue, unmatched, candidateStatus);
+    }
+
+    private static string EnrichRecognitionWithAnomalies(
+        JsonElement result, string[] reasons, bool candidateIssue, bool unmatched, string candidateStatus)
+    {
+        if (reasons.Length == 0 && !candidateIssue && !unmatched && candidateStatus.Length == 0)
+            return result.GetRawText();
+        var node = JsonNode.Parse(result.GetRawText())?.AsObject() ?? new JsonObject();
+        var arr = new JsonArray();
+        foreach (var r in reasons) arr.Add(r);
+        node["anomaly_reasons"] = arr;
+        node["candidate_issue"] = candidateIssue;
+        node["unmatched_candidate"] = unmatched;
+        if (candidateStatus.Length > 0) node["candidate_status"] = candidateStatus;
+        if (reasons.Length > 0) node["scanner_issue"] = string.Join("；", reasons);
+        return node.ToJsonString();
+    }
+
+    private void PersistLocalPairs(BatchRow batch, string pairsJson)
+    {
+        var cs = new SqliteConnectionStringBuilder { DataSource = Path.Combine(_queue.Root, "queue.sqlite3"), Mode = SqliteOpenMode.ReadWrite }.ToString();
+        using var db = new SqliteConnection(cs);
+        db.Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "PRAGMA busy_timeout=5000; UPDATE batches SET local_pairs_json=$pairs,status='local_paired',error='' WHERE id=$id";
+        cmd.Parameters.AddWithValue("$pairs", pairsJson);
+        cmd.Parameters.AddWithValue("$id", batch.Id);
+        cmd.ExecuteNonQuery();
+        batch.LocalPairsJson = pairsJson;
+        batch.Status = "local_paired";
+        batch.Error = "";
+    }
+
+    private bool TryPairLocallyWithAnomalySupport(BatchRow batch, bool throwOnIncomplete = false)
+    {
+        try
+        {
+            _queue.PairLocally(batch);
+            return true;
+        }
+        catch (InvalidOperationException error)
+        {
+            var pages = _queue.Pages(batch.Id).Where(p => p.Status != "excluded").ToList();
+            var canFallbackPair = pages.Count > 0
+                && pages.All(p => p.Status == "pending" && p.RecognitionJson != "{}" && !p.IsFatalPositioningError);
+            if (canFallbackPair)
+            {
+                try
+                {
+                    var pairsJson = OnlineWorkspace.BuildDeterministicPairsJson(batch, pages);
+                    PersistLocalPairs(batch, pairsJson);
+                    return true;
+                }
+                catch (InvalidOperationException fallbackError)
+                {
+                    Freeze(batch, fallbackError.Message);
+                    if (throwOnIncomplete) throw;
+                    return false;
+                }
+            }
+            Freeze(batch, error.Message);
+            if (throwOnIncomplete) throw;
+            return false;
+        }
+    }
+
     private string? CandidateIssue(BatchRow batch,string candidate)
     {
         if(!OnlineWorkspace.ValidCandidateNumber(candidate,OnlineWorkspace.CandidateLength(batch.TemplateJson)))return "准考证号未填清或位数不符，请核对原图。";
@@ -1202,22 +1401,36 @@ public sealed class DesktopController : IDisposable
     }
     private async Task Recognize(BatchRow batch,PageRow page)
     {
-        string? issue;
+        string[] reasons;
+        bool candidateIssue, unmatched;
+        string candidateStatus;
         try{
             var result=await _worker.Recognize(batch,page,_lifetime.Token);
-            issue=page.Side=="front"&&!batch.StatisticsSheet?CandidateIssue(batch,Text(result,"candidate_number")):null;
-            _queue.PageRecognized(page.CaptureId,result.GetRawText(),issue);
+            (reasons, candidateIssue, unmatched, candidateStatus) = EvaluateRecognitionAnomalies(batch, page, result);
+            var enriched = EnrichRecognitionWithAnomalies(result, reasons, candidateIssue, unmatched, candidateStatus);
+            // Non-positioning recognition issues stay pending (never blocked/frozen) so the sheet
+            // keeps its sequence and uploads automatically into the backend correction workbench.
+            _queue.PageRecognized(page.CaptureId, enriched, issue: null);
+            page.RecognitionJson = enriched;
+            page.Status = "pending";
+            page.Error = "";
         }
         catch(Exception error)when(error is not (OutOfMemoryException or OperationCanceledException)){
             _queue.PageError(page.CaptureId,error.Message,true);Freeze(batch,error.Message);throw;
         }
-        if(issue!=null){Freeze(batch,issue);throw new CandidateRecognitionIssueException(issue);}
-        Notify();
+        if(reasons.Length>0){
+            var summary = string.Join("；", reasons);
+            RecordRecognition(batch.ServerUrl, candidateIssue ? "candidate_issue" : "blur", summary);
+            NotifyThrottled($"已标记异常卷（将自动上传后台核查）：{summary}");
+        }else{
+            NotifyThrottled();
+        }
     }
 
     private void MaybeTriggerFatalPaperAutoStop(BatchRow batch, PageRow page, string reason, string failureCode)
     {
         if (!Capturing || _captureStopping || !_captureStopOnFatalError) return;
+        if (!IsFatalPositioningError(failureCode, reason)) return;
         if (!_activeCapturePages.ContainsKey(page.CaptureId)) return;
         var cleanReason = string.IsNullOrWhiteSpace(reason) ? "纸张质量或定位异常" : reason.Trim();
         if (Interlocked.CompareExchange(ref _captureFatalStopReason, cleanReason, null) is not null) return;
@@ -1253,8 +1466,7 @@ public sealed class DesktopController : IDisposable
         var pages=_queue.Pages(batch.Id).Where(p=>p.Status!="excluded").ToArray();
         if(pages.Length==batch.Sides&&pages.All(p=>p.Status=="pending"&&p.RecognitionJson!="{}"))
         {
-            try{_queue.PairLocally(batch);}
-            catch(InvalidOperationException error){Freeze(batch,error.Message);}
+            TryPairLocallyWithAnomalySupport(batch);
         }
     }
 
@@ -1319,15 +1531,22 @@ public sealed class DesktopController : IDisposable
                     if (new FileInfo(page.Path).Length > 160 * 1024 * 1024)
                         report = report with { Issues = [.. report.Issues, "too_large"] };
                     _queue.SaveQuality(page.CaptureId, report);
-                    if (!report.Passed)
+                    page.QualityJson = JsonSerializer.Serialize(report, JsonSerializerOptions.Web);
+                    var fatalIssues = report.Issues.Where(QualityReport.IsFatalIssue).ToArray();
+                    if (fatalIssues.Length > 0)
                     {
                         _queue.PageError(page.CaptureId, report.Summary, true);
                         Freeze(batch, report.Summary);
-                        var failureCode = ScannerDiagnostics.RecognitionFailure(report.Issues[0]);
-                        var cornerDetail = report.Issues.Contains("missing_markers") ? report.FormatCornerDetail() : null;
+                        var failureCode = ScannerDiagnostics.RecognitionFailure(fatalIssues[0]);
+                        var cornerDetail = fatalIssues.Contains("missing_markers") ? report.FormatCornerDetail() : null;
                         RecordRecognition(batch.ServerUrl, failureCode, cornerDetail);
                         MaybeTriggerFatalPaperAutoStop(batch, page, report.Summary, failureCode);
                         return;
+                    }
+                    if (!report.Passed)
+                    {
+                        // Non-fatal quality warnings (e.g., blur only) do not halt capture or block auto-upload.
+                        RecordRecognition(batch.ServerUrl, ScannerDiagnostics.RecognitionFailure(report.Issues[0]), report.Summary);
                     }
                 }
                 if (_lifetime.IsCancellationRequested) return;
@@ -1349,7 +1568,8 @@ public sealed class DesktopController : IDisposable
                 RecordRecognition(batch.ServerUrl, "recognition_error", error.Message);
                 _queue.PageError(page.CaptureId, error.Message, true);
                 Freeze(batch, error.Message);
-                MaybeTriggerFatalPaperAutoStop(batch, page, error.Message, "recognition_error");
+                if (IsFatalPositioningError(null, error.Message))
+                    MaybeTriggerFatalPaperAutoStop(batch, page, error.Message, "recognition_error");
             }
             finally
             {
@@ -2317,12 +2537,22 @@ public sealed class DesktopController : IDisposable
         data["candidate_number"]=JsonSerializer.SerializeToElement(number);
         data["absent_mark"]=JsonSerializer.SerializeToElement(args.GetProperty("absent").GetBoolean());
         data["absence_layout_known"]=JsonSerializer.SerializeToElement(true);
+        data.Remove("anomaly_reasons");
+        data.Remove("candidate_issue");
+        data.Remove("unmatched_candidate");
+        data.Remove("candidate_status");
+        data.Remove("scanner_issue");
         if(isDuplicate)
         {
+            var dupNode = JsonSerializer.SerializeToElement(new[] { $"准考证号 {number} 存在重复扫描（同科/同批已有答卷）" });
+            data["anomaly_reasons"] = dupNode;
+            data["candidate_issue"] = JsonSerializer.SerializeToElement(true);
+            data["candidate_status"] = JsonSerializer.SerializeToElement("duplicate");
+            data["scanner_issue"] = JsonSerializer.SerializeToElement($"准考证号 {number} 存在重复扫描（同科/同批已有答卷）");
             page.Error="已扫描此准考证号，请核对原图";
             _queue.SaveCorrection(sheet,page,JsonSerializer.Serialize(data),keepBlocked:true);
             Freeze(sheet,"已扫描此准考证号，请核对原图");
-            Notify("更正已保存；检测到重复考号，可在队列中确认覆盖。");
+            Notify("更正已保存；检测到重复考号，可在队列中确认覆盖或直接上传纠错。");
         }
         else
         {
@@ -2633,13 +2863,19 @@ public sealed class DesktopController : IDisposable
         if(remote.TryGetProperty("excluded",out var excluded)&&excluded.ValueKind==JsonValueKind.True){_queue.PageExcluded(page.CaptureId);return;}
         var review=remote.TryGetProperty("cloud_review_pending",out var pending)&&pending.ValueKind==JsonValueKind.True;
         var status=Text(remote,"status");
-        if(status!="recognized"||review)
+        if(status=="quarantined"||(review&&status=="received"))
         {
-            if(!page.Admitted)_queue.PageReceived(page.CaptureId,review || status is "quarantined" or "needs_review" or "exception" or "error");
+            if(!page.Admitted)_queue.PageReceived(page.CaptureId,true);
             return;
         }
-        var data=JsonSerializer.Deserialize<Dictionary<string,JsonElement>>(page.RecognitionJson)!;
-        foreach(var key in new[]{"candidate_number","selections","absent_mark"})if(remote.TryGetProperty(key,out var value))data[key]=value.Clone();
+        if(status is not ("recognized" or "needs_review"))
+        {
+            if(!page.Admitted)_queue.PageReceived(page.CaptureId,review || status is "exception" or "error");
+            return;
+        }
+        var data=JsonSerializer.Deserialize<Dictionary<string,JsonElement>>(page.RecognitionJson)??new Dictionary<string,JsonElement>();
+        foreach(var key in new[]{"candidate_number","selections","absent_mark","anomaly_flags","scanner_anomalies","unmatched_candidate","identity_review","exception_reason"})
+            if(remote.TryGetProperty(key,out var value))data[key]=value.Clone();
         if(!data.ContainsKey("cuts"))data["cuts"]=Json("[]");
         _queue.SaveReceivedRecognition(page.CaptureId,JsonSerializer.Serialize(data));
     }
@@ -3552,8 +3788,7 @@ public sealed class DesktopController : IDisposable
                                 }
                                 if(!_queue.Pages(batch.Id).Any(p=>p.Status=="blocked"))
                                 {
-                                    try{_queue.PairLocally(batch);}
-                                    catch(InvalidOperationException err){Freeze(batch,err.Message);}
+                                    TryPairLocallyWithAnomalySupport(batch);
                                 }
                                 itemStatus="succeeded";itemReason=$"已重新识别 {retried} 面";
                             }
@@ -3824,7 +4059,7 @@ public sealed class DesktopController : IDisposable
                             {
                                 if (unitBatch.Status is "open" or "frozen")
                                 {
-                                    _queue.PairLocally(unitBatch);
+                                    TryPairLocallyWithAnomalySupport(unitBatch, throwOnIncomplete: true);
                                     unitBatch = _queue.FindBatch(unit.BatchId,server,groupId) ?? throw new InvalidOperationException("扫描批次已变更，请刷新后重试。");
                                 }
                                 var pages = _queue.Pages(unitBatch.Id);

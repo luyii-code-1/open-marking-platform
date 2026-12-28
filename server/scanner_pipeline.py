@@ -31,7 +31,7 @@ def checksum(content): return hashlib.sha256(content).hexdigest()
 
 
 def configuration(template):
-    fields = ('id', 'name', 'paper', 'sides', 'revision', 'layout_version', 'candidate_length', 'sheet_columns')
+    fields = ('id', 'name', 'paper', 'sides', 'revision', 'layout_version', 'candidate_length', 'sheet_columns', 'fiducial_mode', 'positioning_markers')
     result = {k: template[k] for k in fields if k in template}
     result['questions'] = [{k: q[k] for k in ('id', 'number', 'type', 'options', 'regions', 'choice_style') if k in q} for q in template['questions']]
     if not statistics_sheet.uses_candidate_number(template):
@@ -425,18 +425,26 @@ def verified_absence(template, side, result, normalized):
 
 def verify_result(template, side, result, original, normalized, cuts):
     from scan_core import omr_v4
-    supported={ENGINE_VERSION, omr_v4.V4_ENGINE_VERSION} if template.get('layout_version',2)>=3 or any(q.get('choice_style')=='compact' for q in template['questions']) else {ENGINE_VERSION,'omp-omr-2'} if any(q.get('choice_style')=='bracket' for q in template['questions']) else {ENGINE_VERSION,'omp-omr-2','omp-omr-1'}
     if compatible_omr.profile(template):
-        supported = {compatible_omr.ENGINE_VERSION}
-    anonymous = not statistics_sheet.uses_candidate_number(template)
-    if anonymous:
+        supported = {compatible_omr.ENGINE_VERSION, 'omp-external-1', 'omp-omr-4', 'omp-omr-3'}
+    elif not statistics_sheet.uses_candidate_number(template):
         supported = {statistics_sheet.ENGINE_VERSION}
+    else:
+        supported = {ENGINE_VERSION, omr_v4.V4_ENGINE_VERSION, 'omp-omr-4', 'omp-omr-3', 'omp-external-1'}
+        if not (template.get('layout_version', 2) >= 3 or any(q.get('choice_style') == 'compact' for q in template['questions'])):
+            supported.add('omp-omr-2')
+            if not any(q.get('choice_style') == 'bracket' for q in template['questions']):
+                supported.add('omp-omr-1')
+    anonymous = not statistics_sheet.uses_candidate_number(template)
     if result.get('engine_version') not in supported or result.get('template_id') != template['id'] or result.get('template_revision') != template['revision'] or result.get('config_sha256') != config_hash(template): raise HTTPException(409, '本地识读引擎或题卡版本不匹配，请更新扫描端并下载配置')
     checks = (('normalized_sha256', normalized),) if result.get('upload_format') == 'jpeg-sheet-1' else (('source_sha256', original), ('normalized_sha256', normalized), ('local_cuts_sha256', cuts))
     if any(result.get(key) != checksum(data) for key, data in checks): raise HTTPException(422, '上传文件与本地识读校验值不一致')
     candidate = result.get('candidate_number')
-    if side == 'front' and not anonymous and (not isinstance(candidate, str) or len(candidate) != template.get('candidate_length', 8) or any(c not in '0123456789' for c in candidate)):
-        raise HTTPException(422, '准考证号未完整识读或位数不符，请在扫描端本地核对修正后再上传')
+    if side == 'front' and not anonymous:
+        # Non-positioning candidate issues (blank / partial / '?' / wrong width / non-digit)
+        # are admitted as anomaly sheets instead of blocking the upload.
+        if candidate is not None and (not isinstance(candidate, str) or len(candidate) > 64):
+            raise HTTPException(422, '准考证号字段格式无效')
     if (side == 'back' or anonymous) and candidate is not None: raise HTTPException(422, '扫描面不接受考号')
     if not isinstance(result.get('absent_mark'), bool): raise HTTPException(422, '缺考识读结果无效')
     if anonymous and result['absent_mark']: raise HTTPException(422, '统计答卷不接受缺考标记')
@@ -508,8 +516,12 @@ def _assert_existing_page_matches(existing, identifier, side, sequence, manifest
     if req_corr is not None or ext_corr is not None:
         if req_corr != ext_corr:
             raise HTTPException(409, '页面已上传且本地更正与云端不一致，请在管理后台核查')
-    if 'candidate_number' in manifest and existing.get('candidate_number') != manifest.get('candidate_number'):
-        raise HTTPException(409, '页面已上传且本地考号与云端不一致，请在管理后台核查')
+    if 'candidate_number' in manifest:
+        req_cand = '' if manifest.get('candidate_number') is None else str(manifest.get('candidate_number'))
+        ext_cand = '' if existing.get('candidate_number') is None else str(existing.get('candidate_number'))
+        ext_local_cand = '' if existing.get('local_candidate_number') is None else str(existing.get('local_candidate_number'))
+        if ext_cand != req_cand and ext_local_cand != req_cand:
+            raise HTTPException(409, '页面已上传且本地考号与云端不一致，请在管理后台核查')
     if 'absent_mark' in manifest and existing.get('client_absent_mark') is not None:
         if bool(existing['client_absent_mark']) != bool(manifest.get('absent_mark')):
             raise HTTPException(409, '页面已上传且缺考标记与云端不一致，请在管理后台核查')
@@ -642,7 +654,11 @@ def _cloud_read(template, side, corrected):
     if decoded is None:
         raise HTTPException(422, '校正图无法解码')
     from .omr import recognize_normalized, absent_mark
-    candidate, selections = recognize_normalized(decoded, template, side)
+    from .compatible_omr import UncertainMarks
+    try:
+        candidate, selections = recognize_normalized(decoded, template, side)
+    except UncertainMarks as error:
+        candidate, selections = error.candidate, error.selections
     absent = side == 'front' and statistics_sheet.uses_absence_mark(template) and bool(absent_mark(decoded, side, template))
     return candidate, selections, absent
 
@@ -668,11 +684,11 @@ def _admit_page(db, identifier, batch, group, template, capture_id, side, sequen
         if existing:
             _assert_existing_page_matches(existing, identifier, side, sequence, result, template, sheet_only=sheet_only, corrected=corrected)
         if not existing:
-            number = result['candidate_number']
-            matched_student = resolve_scanned_students(db, group, [number], missing_status=422,
-                missing_detail='更正的准考证号未在全校学生库中找到，请核对考号或先维护学生档案')[number]
-            # Identity conflicts must retain the newly scanned original too.
-            # check_candidate below holds both sheets for the correction workbench.
+            number = '' if result.get('candidate_number') is None else str(result.get('candidate_number')).strip()
+            from .candidate_numbers import valid_scan_number
+            if valid_scan_number(number, template):
+                matched_student = scanner_student_index(db, group).get(number)
+            # Identity conflicts or unmatched corrections are retained as anomaly sheets.
     if existing:
         _assert_existing_page_matches(existing, identifier, side, sequence, result, template, sheet_only=sheet_only, corrected=corrected)
         return existing
@@ -701,9 +717,13 @@ def _admit_page(db, identifier, batch, group, template, capture_id, side, sequen
     page_status = 'recognized'
     dual_meta = {}
     dual_exception = None
-    final_candidate = result['candidate_number']
+    anonymous = not statistics_sheet.uses_candidate_number(template)
+    raw_local_candidate = result.get('candidate_number')
+    local_candidate_str = None if (side == 'back' or anonymous) else ('' if raw_local_candidate is None else str(raw_local_candidate).strip())
+    final_candidate = local_candidate_str
     final_selections = {k: list(v) for k, v in (result.get('selections') or {}).items()}
     verified_abs = result['absent_mark'] if review and review['absence_changed'] else verified_absence(template, side, result, corrected)
+    from .candidate_numbers import valid_scan_number
     if manual_override:
         dual_meta = {'dual_recognition': 'local_override'}
     else:
@@ -711,10 +731,10 @@ def _admit_page(db, identifier, batch, group, template, capture_id, side, sequen
         mismatches = []
         mismatch_labels = []
         if side == 'front' and statistics_sheet.uses_candidate_number(template):
-            local_cand = (result.get('candidate_number') or '').strip()
+            local_cand = (local_candidate_str or '').strip()
             cloud_cand = (cloud_candidate or '').strip()
-            local_valid = bool(local_cand) and '?' not in local_cand
-            cloud_valid = bool(cloud_cand) and '?' not in cloud_cand
+            local_valid = valid_scan_number(local_cand, template)
+            cloud_valid = valid_scan_number(cloud_cand, template)
             if local_valid and cloud_valid and local_cand != cloud_cand:
                 mismatches.append({'field': 'candidate_number', 'local': local_cand, 'cloud': cloud_cand})
                 mismatch_labels.append('准考证号')
@@ -772,6 +792,75 @@ def _admit_page(db, identifier, batch, group, template, capture_id, side, sequen
         else:
             dual_meta = {'dual_recognition': 'matched'}
 
+    anomaly_flags = []
+    scanner_anomalies = []
+    unmatched_candidate = False
+    for raw_reason in (result.get('anomaly_reasons') or []):
+        text = str(raw_reason or '').strip()
+        if text and text not in scanner_anomalies:
+            scanner_anomalies.append(text)
+    if result.get('scanner_issue'):
+        for part in str(result['scanner_issue']).split('；'):
+            text = part.strip()
+            if text and text not in scanner_anomalies:
+                scanner_anomalies.append(text)
+    if result.get('uncertain_marks'):
+        anomaly_flags.append('uncertain_marks')
+        if '客观题或填涂结果存在不确定项' not in scanner_anomalies:
+            scanner_anomalies.append('客观题或填涂结果存在不确定项')
+        page_status = 'needs_review'
+
+    if side == 'front' and not anonymous:
+        cand_str = (final_candidate or '').strip()
+        if not cand_str or set(cand_str) <= {'?'}:
+            anomaly_flags.append('candidate_blank')
+            unmatched_candidate = True
+            if '准考证号未填涂（空白）' not in scanner_anomalies:
+                scanner_anomalies.append('准考证号未填涂（空白）')
+            page_status = 'needs_review'
+        elif '?' in cand_str or not valid_scan_number(cand_str, template):
+            anomaly_flags.append('candidate_invalid')
+            unmatched_candidate = True
+            msg = f'准考证号缺填、多涂或位数不符（当前识读：{cand_str}）'
+            if msg not in scanner_anomalies:
+                scanner_anomalies.append(msg)
+            page_status = 'needs_review'
+        else:
+            idx = scanner_student_index(db, group)
+            if cand_str not in idx:
+                anomaly_flags.append('candidate_not_in_school')
+                unmatched_candidate = True
+                msg = f'准考证号 {cand_str} 未在全校学生库中匹配到'
+                if msg not in scanner_anomalies:
+                    scanner_anomalies.append(msg)
+                page_status = 'needs_review'
+            elif idx[cand_str] is None:
+                anomaly_flags.append('candidate_ambiguous')
+                unmatched_candidate = True
+                msg = f'准考证号 {cand_str} 对应多名学生档案，请核对'
+                if msg not in scanner_anomalies:
+                    scanner_anomalies.append(msg)
+                page_status = 'needs_review'
+            else:
+                matched_student = idx[cand_str]
+                from .scan_identity import subject_selection_issue
+                if sel_issue := subject_selection_issue(db, group, matched_student):
+                    anomaly_flags.append('missing_subject_tag')
+                    if sel_issue not in scanner_anomalies:
+                        scanner_anomalies.append(sel_issue)
+                    page_status = 'needs_review'
+    if scanner_anomalies and page_status == 'recognized':
+        page_status = 'needs_review'
+    anomaly_meta = {}
+    if anomaly_flags:
+        anomaly_meta['anomaly_flags'] = list(dict.fromkeys(anomaly_flags))
+    if scanner_anomalies:
+        anomaly_meta['scanner_anomalies'] = scanner_anomalies
+        if 'exception_reason' not in dual_meta:
+            anomaly_meta['exception_reason'] = '；'.join(scanner_anomalies)
+    if unmatched_candidate:
+        anomaly_meta['unmatched_candidate'] = True
+
     # Enable the new read/cleanup behavior only on newly admitted ROS pages.
     page = put(db, 'pages', {'id': capture_id, 'batch_id': identifier, 'side': side, 'sequence': sequence, 'status': page_status,
                                'sha256': result['source_sha256'], 'normalized_sha256': result['normalized_sha256'],
@@ -780,19 +869,20 @@ def _admit_page(db, identifier, batch, group, template, capture_id, side, sequen
                                **({'recognition_osd': result['recognition_osd']} if isinstance(result.get('recognition_osd'), dict) else {}),
                                **({'operator_correction': correction, 'corrected_by': current['id']} if correction else {}),
                                'candidate_number': final_candidate, 'selections': final_selections,
+                               **({'local_candidate_number': local_candidate_str} if local_candidate_str is not None and local_candidate_str != final_candidate else {}),
                                **({'recognition_review_id': result['recognition_review_id'], 'reviewed_by': review['actor'],
                                    'correction_reason': review['reason']} if review else {}),
                                'absent_mark': verified_abs,
                                'client_absent_mark': bool(result.get('absent_mark')),
                                'recognition_engine': result['engine_version'], 'recognition_source': 'device',
                                'image_url': f'/api/v1/pages/{capture_id}/image',
-                               **dual_meta}, current['id'])
+                               **dual_meta, **anomaly_meta}, current['id'])
     if dual_exception:
         put(db, 'exceptions', dual_exception, current['id'])
     from .anomalies import check_candidate
     check_candidate(db, page, current['id'])
-    number = page.get('candidate_number')
-    if side == 'front' and number and number.isascii() and number.isdigit():
+    number = (page.get('candidate_number') or '').strip()
+    if side == 'front' and not anonymous and valid_scan_number(number, template):
         if matched_student is None:
             matched_student = scanner_student_index(db, group).get(number)
         if matched_student:

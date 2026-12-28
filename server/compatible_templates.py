@@ -20,7 +20,7 @@ from . import compatible_omr as omr, statistics_sheet
 from .db import connect, put
 from .dependencies import admin, require
 from .lifecycle import writable
-from .omr import dimensions, recognize, absent_mark
+from .omr import dimensions, recognize_with_osd, absent_mark, resolve_fiducial_mode
 from .templates import require_replaceable
 
 router = APIRouter()
@@ -579,6 +579,10 @@ def fingerprint(template):
     geometry = {k: template.get(k) for k in ('paper', 'sides', 'candidate_length', 'external_sheet', 'background_assets')}
     if template.get('candidate_enabled') is False:
         geometry['candidate_enabled'] = False
+    if template.get('fiducial_mode') is not None:
+        geometry['fiducial_mode'] = template.get('fiducial_mode')
+    if template.get('positioning_markers') is not None:
+        geometry['positioning_markers'] = template.get('positioning_markers')
     geometry['questions'] = [{k: q.get(k) for k in ('id', 'number', 'type', 'options', 'regions', 'external_options')} for q in template['questions']]
     return hashlib.sha256(json.dumps(geometry, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
@@ -603,7 +607,7 @@ def trial(identifier: str, file: UploadFile = File(), side: str = Form(), curren
         images = input_pages(read_file(file), *prep_dimensions(template['paper']))
         if len(images) != 1:
             raise ValueError('试扫时请逐面上传样张')
-        normalized, candidate, selections = recognize(images[0], template, side)
+        normalized, candidate, selections, osd = recognize_with_osd(images[0], template, side)
         missing = absent_mark(normalized, side, template)
         if side == 'front' and statistics_sheet.uses_candidate_number(template) and omr.profile(template)['mode'] == 'completed' and (not candidate or '?' in candidate):
             raise ValueError('试扫件存在无法识读的考号，请核对考号格或使用填涂清晰的试扫件')
@@ -618,4 +622,5 @@ def trial(identifier: str, file: UploadFile = File(), side: str = Form(), curren
         draft_in_group(db, latest['group_id'], current)
         put(db, 'templates', {**latest, 'external_trials': {**latest.get('external_trials', {}), side: signature}}, current['id'])
     return JSONResponse({'image': picture(normalized, '.jpg'), 'candidate': candidate, 'selections': selections,
-                         'absent': missing}, headers={'Cache-Control': 'private, no-store'})
+                         'absent': missing, 'fiducial_mode': resolve_fiducial_mode(template),
+                         'recognition_osd': osd}, headers={'Cache-Control': 'private, no-store'})

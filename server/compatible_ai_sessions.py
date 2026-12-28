@@ -47,7 +47,7 @@ _MAX_FIGURES = 24
 _MAX_FIGURE_BYTES = 48 * 1024 * 1024
 _MAX_EDIT_BYTES = 1024 * 1024
 _MEDIA_EXTENSIONS = {'jpg': '.jpg', 'png': '.png'}
-_EDIT_FIELDS = frozenset(DEFINITION_FIELDS) - {'background_asset_id', 'background_assets', 'layout_version', 'statistics_layout'}
+_EDIT_FIELDS = (frozenset(DEFINITION_FIELDS) | {'fiducial_mode', 'positioning_markers'}) - {'background_asset_id', 'background_assets', 'layout_version', 'statistics_layout'}
 _DRAFT_IDENTITY_FIELDS = ('id', 'group_id', 'status', 'revision', 'draft_version', 'statistics_mode', 'statistics_sheet')
 _PRIVATE = {'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'}
 
@@ -584,9 +584,12 @@ def _operations(state):
             'subjective': [] if statistics else [{
                 'number': '原卷主编号', 'label': '原卷主编号文字或独立节名',
                 'points': '整题满分，待核对用 null', 'regions': '按作答顺序提交同一大题在本面的全部方框',
+                'scoring_points': '可选，给分点数组 [{id?, label, max_points, step?}]，各点满分之和须等于整题满分',
                 'range': '独立节覆盖连续小题号时可填 [首号,末号]',
             }],
-            'anchors': '可选，稳定印刷定位框数组',
+            'fiducial_mode': '可选定位方式：anchors（印刷锚点）/ simple_5pt（简单 5 点定位）/ v4（V4 多点抗干扰定位）',
+            'positioning_markers': '可选，简单 5 点定位坐标数组 [{id:"TL"|"TR"|"BR"|"BL"|"OR", x_mm, y_mm, role, size_mm?}]（亦支持 norm1000 的 x/y）',
+            'anchors': '可选，anchors 模式下为稳定印刷定位框数组',
             'redact_regions': '可选，本面需要脱敏遮挡的姓名/考号/条码等身份区域方框数组（norm1000）',
         }
         if not statistics or state.get('candidate_enabled'):
@@ -624,11 +627,13 @@ def _operations(state):
             'font_size': '可选全局字号（6–36 磅）', 'leading': '可选全局行距（磅）',
             'column_frame': '可选布尔值，是否显示分栏红色外框',
             'notice_template': '可选 none 或 standard-v1（注意事项框）',
-            'candidate_length': '可选准考证号位数（1–11）',
+            'candidate_length': '可选准考证号位数（1–10）',
+            'fiducial_mode': '可选定位方式：v4（默认）/ simple_5pt（简单 5 点定位）',
+            'positioning_markers': '可选，simple_5pt 模式下的 5 点坐标数组 [{id:"TL"|"TR"|"BR"|"BL"|"OR", x_mm, y_mm, role, size_mm?}]',
             'compact': '可选布尔值，设为 true 时强制启用栏底紧凑续排与小问跨栏拆分以提高空间利用率',
             'lock_format': '确认纸型和单双面后设为 true', 'questions': [question],
-            'print_notes': '可选，自由版面文字框数组 [{page,x,y,width,height,html}]（底边最高至 282mm）',
-            'forbidden_regions': '可选，禁答区数组 [{page,x,y,width,height}]（底边最高至 282mm）',
+            'print_notes': '可选，自由版面文字框数组 [{page,x,y,width,height,html}]（V4 背面及右栏顶边 18mm，底边最高至 282mm）',
+            'forbidden_regions': '可选，禁答区数组 [{page,x,y,width,height}]（V4 背面及右栏顶边 18mm，底边最高至 282mm）',
             'notes': '可选，待核对事项数组，最多 12 项',
         }
         if statistics:
@@ -645,6 +650,7 @@ def _operations(state):
                 'blank_widths': 'blanks 填 1 至 100 个宽度，单位毫米，每个 12 至 100',
                 'blank_labels': '可选，逐一对应 blank_widths',
                 'figure_id': '可选，当前会话上传的题图 ID',
+                'scoring_points': '可选，主观大题得分点数组 [{id?, label, max_points, step?}]，各得分点满分之和须等于整题满分',
                 'subitems': '可用 1 至 32 个分项代替大题自身作答区，每项含 label 及上述作答区/content_html/cell_size/figure_id 字段',
             })
             specification['subjective_units'] = [
@@ -663,9 +669,9 @@ def _operations(state):
     else:
         result.extend([
             operation('draft', 'GET', '/draft', '读取已保存的最新草稿，以及 template_version。'),
-            operation('save_draft', 'PUT', '/draft', '按毫米编辑版式、文字与题区（底边可达 282mm）。可编辑 subtitle、font_size、leading、'
-                      'sheet_columns、column_frame、notice_template、print_notes（自由文字框）、forbidden_regions（禁答区），'
-                      '以及 questions 中各题的 content_html（富文本题干/填空）、cell_size、print_label、print_parts 和跨栏 regions 续区。'
+            operation('save_draft', 'PUT', '/draft', '按毫米编辑版式、文字与题区（V4 背面及右栏顶边 18mm，底边可达 282mm）。可编辑 subtitle、font_size、leading、'
+                      'sheet_columns、column_frame、notice_template、fiducial_mode、positioning_markers、print_notes（自由文字框）、forbidden_regions（禁答区），'
+                      '以及 questions 中各题的 scoring_points（得分点）、content_html（富文本题干/填空）、cell_size、print_label、print_parts 和跨栏 regions 续区。'
                       '修改题目时提交完整 questions 数组，并保留已有 UUID；版本冲突时重新读取草稿再以新请求编号提交。',
                       content_type='application/json',
                       request={'request_id': request_id, 'base_version': '读取到的 template_version',

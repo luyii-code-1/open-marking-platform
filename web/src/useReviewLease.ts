@@ -119,11 +119,36 @@ export function useReviewLease(
 		};
 	}, [owner, templateId, questionId]);
 
-	async function claim(body: Record<string, unknown>) {
+	async function prefetch(body: Record<string, unknown>) {
 		const active = generation.current;
-		const row = await request<Row | null>('/tasks/claim', {
+		const row = await request<Row | null>('/tasks/prefetch', {
 			method: 'POST', timeoutMs: 12000,
 			body: JSON.stringify({...body, claim_session: session.current}),
+		});
+		if (active !== generation.current) {
+			return null;
+		}
+
+		return row;
+	}
+
+	async function claim(
+		body: Record<string, unknown>,
+		options?: {preferredSubmissionId?: string; prefetchToken?: string},
+	) {
+		const active = generation.current;
+		const payload: Record<string, unknown> = {...body, claim_session: session.current};
+		if (options?.preferredSubmissionId) {
+			payload.preferred_submission_id = options.preferredSubmissionId;
+		}
+
+		if (options?.prefetchToken) {
+			payload.prefetch_token = options.prefetchToken;
+		}
+
+		const row = await request<Row | null>('/tasks/claim', {
+			method: 'POST', timeoutMs: 12000,
+			body: JSON.stringify(payload),
 		});
 		if (active !== generation.current) {
 			await releaseScope(String(body.template_id || ''), String(body.question_id || '')).catch(() => {});
@@ -135,6 +160,7 @@ export function useReviewLease(
 
 	return {
 		sessionId: session.current,
+		prefetch,
 		claim,
 		release: () => releaseScope(templateId, questionId),
 		releaseTasks,

@@ -16,6 +16,7 @@ import {
 	Input,
 	InputNumber,
 	Popconfirm,
+	Popover,
 	Row,
 	Select,
 	Space,
@@ -28,6 +29,14 @@ import {
 import {request, requestBlob, send} from './api';
 import {Button} from './Button';
 import {ErrorNotice} from './ErrorNotice';
+import {
+	VERSION_BRANCH_META,
+	formatReleaseBadge,
+	normalizeSnapshotBranch,
+	type ReleaseExportEntry,
+	type ReleaseStateSummary,
+	type VersionBranch,
+} from './templateWorkflow';
 import {useUnsavedChanges} from './useNavigation';
 
 const {Text} = Typography;
@@ -41,6 +50,10 @@ type VersionSettings = {
 
 type SnapshotStats = {
 	total: number;
+	draft?: number;
+	release?: number;
+	merge_release?: number;
+	fork?: number;
 	export_pdf: number;
 	publish: number;
 	manual: number;
@@ -51,6 +64,7 @@ type SnapshotStats = {
 type GlobalSnapshotItem = {
 	id: string;
 	version_code?: string;
+	branch?: string;
 	scope: 'template' | 'teacher';
 	target_id: string;
 	group_id?: string | null;
@@ -69,6 +83,14 @@ type GlobalSnapshotItem = {
 	group_name?: string;
 	target_status?: string;
 	target_exists?: boolean;
+	review_status?: string | null;
+	status_label?: string;
+	revision?: number | null;
+	export_count?: number;
+	last_exported_at?: number | null;
+	last_exported_by_name?: string;
+	export_history?: ReleaseExportEntry[];
+	release_state?: ReleaseStateSummary | null;
 };
 
 const DEFAULT_SETTINGS: VersionSettings = {
@@ -79,16 +101,18 @@ const DEFAULT_SETTINGS: VersionSettings = {
 };
 
 const TRIGGER_META: Record<string, {label: string; color: string}> = {
-	export_pdf: {label: '导出 PDF', color: 'purple'},
-	publish: {label: '审查发布', color: 'green'},
-	manual: {label: '手动 Commit', color: 'blue'},
-	branch: {label: '建分支', color: 'magenta'},
-	checkout: {label: '检出', color: 'geekblue'},
+	merge_release: {label: '发布合并', color: 'green'},
+	fork: {label: 'Fork 修订', color: 'orange'},
+	manual: {label: '手动保存', color: 'blue'},
+	branch: {label: 'Fork 修订', color: 'orange'},
+	checkout: {label: '检出恢复', color: 'geekblue'},
 	save: {label: '自动保存', color: 'default'},
+	export_pdf: {label: '导出记录', color: 'purple'},
+	publish: {label: '审查发布', color: 'green'},
 	submit: {label: '推送审核', color: 'cyan'},
-	approve: {label: '审核通过', color: 'green'},
+	approve: {label: '审核通过', color: 'cyan'},
 	adopt: {label: '采用到考试', color: 'geekblue'},
-	restore_backup: {label: '切换前保护', color: 'orange'},
+	restore_backup: {label: '切换前保护', color: 'gold'},
 };
 
 const TARGET_STATUS_LABEL: Record<string, string> = {
@@ -101,7 +125,7 @@ const TARGET_STATUS_LABEL: Record<string, string> = {
 	rejected: '已退回',
 };
 
-function formatTime(ts?: number): string {
+function formatTime(ts?: number | null): string {
 	return ts ? bjtDateTime(ts, {second: undefined}) : '—';
 }
 
@@ -123,6 +147,7 @@ export default function TemplateVersionSettings() {
 	const [query, setQuery] = useState('');
 	const [appliedQuery, setAppliedQuery] = useState('');
 	const [scopeFilter, setScopeFilter] = useState('');
+	const [branchFilter, setBranchFilter] = useState<'' | VersionBranch>('');
 	const [triggerFilter, setTriggerFilter] = useState('');
 	const [page, setPage] = useState(1);
 	const [pageSize, setPageSize] = useState(20);
@@ -172,6 +197,10 @@ export default function TemplateVersionSettings() {
 				params.set('scope', scopeFilter);
 			}
 
+			if (branchFilter) {
+				params.set('branch', branchFilter);
+			}
+
 			if (triggerFilter) {
 				params.set('trigger', triggerFilter);
 			}
@@ -189,7 +218,7 @@ export default function TemplateVersionSettings() {
 		} finally {
 			setListLoading(false);
 		}
-	}, [appliedQuery, scopeFilter, triggerFilter, page, pageSize]);
+	}, [appliedQuery, scopeFilter, branchFilter, triggerFilter, page, pageSize]);
 
 	useEffect(() => {
 		void loadSettings();
@@ -238,7 +267,7 @@ export default function TemplateVersionSettings() {
 				older_than_days: 30,
 				include_manual: false,
 			});
-			message.success(`已清理 ${res.deleted} 条 30 天前的自动保存快照（导出与发布里程碑已保留）`);
+			message.success(`已清理 ${res.deleted} 条 30 天前的自动保存记录`);
 			await Promise.all([loadSettings(), loadSnapshots()]);
 		} catch (e) {
 			message.error((e as Error).message);
@@ -258,7 +287,7 @@ export default function TemplateVersionSettings() {
 			const url = URL.createObjectURL(blob);
 			window.open(url, '_blank', 'noopener,noreferrer');
 			setTimeout(() => URL.revokeObjectURL(url), 120000);
-			message.info('已在新标签页打开快照 PDF 预览；正式印刷版请由管理员在考试发布题卡后导出，避免版本误差。');
+			message.info('已在新标签页打开快照 PDF 预览');
 		} catch (e) {
 			message.error((e as Error).message);
 		} finally {
@@ -279,7 +308,7 @@ export default function TemplateVersionSettings() {
 			);
 			const code = displayCode(item);
 			const targetName = res.teacher_template?.name || res.template?.name || item.name;
-			message.success(`已将 #${code} 检出恢复至原题卡「${targetName}」，精确坐标已保留`);
+			message.success(`已将 #${code} 恢复至「${targetName}」`);
 
 			await Promise.all([loadSettings(), loadSnapshots()]);
 		} catch (e) {
@@ -322,6 +351,9 @@ export default function TemplateVersionSettings() {
 		.filter(Boolean)
 		.join('-');
 
+	const releaseCount = stats ? (stats.release ?? stats.publish) : 0;
+	const draftCount = stats ? (stats.draft ?? (stats.save + stats.manual)) : 0;
+
 	return (
 		<Space direction='vertical' size={16} style={{width: '100%'}}>
 			<Card
@@ -334,8 +366,8 @@ export default function TemplateVersionSettings() {
 				loading={settingsLoading}
 				extra={
 					<Popconfirm
-						title='清理 30 天前的自动保存快照？'
-						description='仅清理自动保存记录；导出 PDF、审查发布与手动快照均会完整保留。'
+						title='清理 30 天前的自动保存草稿？'
+						description='仅清理自动保存记录；发布版本与手动保存点均会保留。'
 						okText='确认清理'
 						cancelText='取消'
 						onConfirm={() => void handlePruneOldSaves()}
@@ -353,13 +385,13 @@ export default function TemplateVersionSettings() {
 							<Statistic title='版本记录总数' value={stats.total} />
 						</Col>
 						<Col xs={12} sm={6}>
-							<Statistic title='PDF 导出快照' value={stats.export_pdf} />
+							<Statistic title='发布分支' value={releaseCount} valueStyle={{color: '#047857'}} />
 						</Col>
 						<Col xs={12} sm={6}>
-							<Statistic title='正式发布快照' value={stats.publish} />
+							<Statistic title='草稿分支' value={draftCount} valueStyle={{color: '#1677ff'}} />
 						</Col>
 						<Col xs={12} sm={6}>
-							<Statistic title='自动保存快照' value={stats.save} />
+							<Statistic title='自动保存草稿' value={stats.save} />
 						</Col>
 					</Row>
 				)}
@@ -367,7 +399,7 @@ export default function TemplateVersionSettings() {
 				<Form layout='vertical' onFinish={() => void handleSaveSettings()} style={{maxWidth: 640}}>
 					<Form.Item
 						label='导出 PDF 附带页底版本标识'
-						extra='在每页底部安全白边居中印制紧凑的短 Commit 风格版次标识（如 r2v3-a1b2c3d4，远离四角定位块，不影响扫描识读），同时写入 PDF 文件属性。'
+						extra='在每页底部安全白边居中印制紧凑版次标识（如 r2v3-a1b2c3d4，远离定位块），同时写入 PDF 文件属性。'
 					>
 						<Switch
 							checked={draft.pdf_stamp_enabled}
@@ -376,8 +408,8 @@ export default function TemplateVersionSettings() {
 					</Form.Item>
 
 					<Form.Item
-						label='导出 PDF 时自动保存受保护快照'
-						extra='每次从制版工作台或教师制卡导出 PDF 时留存一份受保护快照，避免后续误操作或自动排版后丢失印出纸质卷对应的精确坐标。'
+						label='导出正式 PDF 时记录导出次数与历史'
+						extra='在对应发布版本上累加导出次数并留存最近导出记录，便于核对印刷版次。'
 					>
 						<Switch
 							checked={draft.record_pdf_export_snapshot}
@@ -385,7 +417,7 @@ export default function TemplateVersionSettings() {
 						/>
 					</Form.Item>
 
-					<Form.Item label='标识前缀（选填）' extra='例如填写学校或年级简称，留空则直接以「版次标识：…」开头。'>
+					<Form.Item label='标识前缀（选填）' extra='例如填写学校或年级简称，留空则直接以版次标识开头。'>
 						<Input
 							maxLength={24}
 							allowClear
@@ -413,8 +445,8 @@ export default function TemplateVersionSettings() {
 					)}
 
 					<Form.Item
-						label='单张题卡自动保存快照上限（10–200）'
-						extra='超出上限时仅按时间淘汰最早的「自动保存」记录，导出 PDF、发布和手动快照不受此上限影响。'
+						label='单张题卡自动保存草稿上限（10–200）'
+						extra='超出上限时仅按时间淘汰最早的自动保存记录，发布分支与手动保存点不受影响。'
 					>
 						<InputNumber
 							min={10}
@@ -437,7 +469,7 @@ export default function TemplateVersionSettings() {
 			</Card>
 
 			<Card
-				title='题卡版本与 PDF 导出记录'
+				title='题卡双线版本记录'
 				extra={
 					<Button icon={<ReloadOutlined />} loading={listLoading} onClick={() => void loadSnapshots()}>
 						刷新
@@ -447,8 +479,8 @@ export default function TemplateVersionSettings() {
 				<Space wrap style={{marginBottom: 12, width: '100%'}}>
 					<Input.Search
 						allowClear
-						style={{width: 320}}
-						placeholder='按 8 位标识码（如 A1B2C3D4）、题卡名或操作人搜索'
+						style={{width: 300}}
+						placeholder='按 8 位标识码、题卡名或操作人搜索'
 						value={query}
 						onChange={e => {
 							const next = e.target.value;
@@ -464,7 +496,7 @@ export default function TemplateVersionSettings() {
 						}}
 					/>
 					<Select
-						style={{width: 140}}
+						style={{width: 128}}
 						value={scopeFilter}
 						onChange={val => {
 							setScopeFilter(val);
@@ -476,25 +508,35 @@ export default function TemplateVersionSettings() {
 							{value: 'teacher', label: '教师制卡'},
 						]}
 					/>
+					<Select<'' | VersionBranch>
+						style={{width: 128}}
+						value={branchFilter}
+						onChange={val => {
+							setBranchFilter(val);
+							setPage(1);
+						}}
+						options={[
+							{value: '', label: '全部分支'},
+							{value: 'release', label: '发布分支'},
+							{value: 'draft', label: '草稿分支'},
+						]}
+					/>
 					<Select
-						style={{width: 150}}
+						style={{width: 140}}
 						value={triggerFilter}
 						onChange={val => {
 							setTriggerFilter(val);
 							setPage(1);
 						}}
 						options={[
-							{value: '', label: '全部记录类型'},
-							{value: 'export_pdf', label: '导出 PDF'},
-							{value: 'publish', label: '审查发布'},
-							{value: 'manual', label: '手动 Commit'},
-							{value: 'branch', label: '建分支'},
-							{value: 'checkout', label: '检出'},
+							{value: '', label: '全部类型'},
+							{value: 'merge_release', label: '发布合并'},
+							{value: 'fork', label: 'Fork 修订'},
+							{value: 'manual', label: '手动保存'},
+							{value: 'checkout', label: '检出恢复'},
 							{value: 'save', label: '自动保存'},
-							{value: 'submit', label: '推送审核'},
-							{value: 'approve', label: '审核通过'},
-							{value: 'adopt', label: '采用到考试'},
 							{value: 'restore_backup', label: '切换前保护'},
+							{value: 'export_pdf', label: '导出记录'},
 						]}
 					/>
 				</Space>
@@ -506,7 +548,7 @@ export default function TemplateVersionSettings() {
 					size='small'
 					loading={listLoading}
 					dataSource={items}
-					scroll={{x: 960}}
+					scroll={{x: 1040}}
 					pagination={{
 						current: page,
 						pageSize,
@@ -520,31 +562,82 @@ export default function TemplateVersionSettings() {
 					}}
 					columns={[
 						{
-							title: '版次与标识码',
-							width: 220,
+							title: '版本与标识码',
+							width: 240,
 							render: (_, item) => {
 								const code = displayCode(item);
-								const meta = TRIGGER_META[item.trigger] || {label: item.trigger || '记录', color: 'default'};
+								const branch = normalizeSnapshotBranch(item.branch, item.trigger);
+								const bMeta = VERSION_BRANCH_META[branch];
+								const relBadge = formatReleaseBadge(item);
 								return (
 									<Space direction='vertical' size={4}>
 										<Space size={4} wrap>
-											<Tag color='geekblue' style={{marginInlineEnd: 0}}>
-												v{item.version_number}
+											<Tag
+												style={{
+													marginInlineEnd: 0,
+													borderColor: bMeta.color,
+													color: bMeta.color,
+													background: 'transparent',
+												}}
+											>
+												{bMeta.shortLabel}
 											</Tag>
+											{relBadge.isRelease && relBadge.revisionLabel
+												? <Tag color='green' style={{marginInlineEnd: 0}}>{relBadge.revisionLabel}</Tag>
+												: <Tag color='geekblue' style={{marginInlineEnd: 0}}>v{item.version_number}</Tag>}
 											<Tag
 												style={{marginInlineEnd: 0, fontFamily: 'monospace', cursor: 'pointer'}}
 												onClick={() => void copyCode(code)}
 											>
 												#{code} <CopyOutlined />
 											</Tag>
-											<Tag color={meta.color} style={{marginInlineEnd: 0}}>
-												{meta.label}
-											</Tag>
 										</Space>
 										{item.label && (
 											<Text type='secondary' style={{fontSize: 12}}>
 												{item.label}
 											</Text>
+										)}
+									</Space>
+								);
+							},
+						},
+						{
+							title: '状态 / 导出',
+							width: 150,
+							render: (_, item) => {
+								const relBadge = formatReleaseBadge(item);
+								const meta = TRIGGER_META[item.trigger] || {label: item.trigger || '记录', color: 'default'};
+								const exportCount = Number(item.export_count ?? item.release_state?.export_count ?? 0) || 0;
+								const exportHistory = item.export_history || item.release_state?.export_history || [];
+								return (
+									<Space direction='vertical' size={3}>
+										{relBadge.isRelease && relBadge.statusLabel
+											? <Tag color={relBadge.statusColor} style={{marginInlineEnd: 0}}>{relBadge.statusLabel}</Tag>
+											: <Tag color={meta.color} style={{marginInlineEnd: 0}}>{meta.label}</Tag>}
+										{exportCount > 0 && (
+											<Popover
+												trigger='hover'
+												content={
+													<Space direction='vertical' size={4} style={{maxWidth: 260}}>
+														<Text strong style={{fontSize: 12}}>最近导出（共 {exportCount} 次）</Text>
+														{exportHistory.length > 0
+															? exportHistory.slice(0, 8).map((entry, idx) => (
+																<Text key={`${entry.at || 0}-${idx}`} style={{fontSize: 12}}>
+																	{entry.by_name || '系统'} · {formatTime(entry.at)}
+																</Text>
+															))
+															: (
+																<Text type='secondary' style={{fontSize: 12}}>
+																	{item.last_exported_by_name || '系统'} · {formatTime(item.last_exported_at)}
+																</Text>
+															)}
+													</Space>
+												}
+											>
+												<Text style={{fontSize: 12, color: '#047857', cursor: 'pointer'}}>
+													已导出 {exportCount} 次
+												</Text>
+											</Popover>
 										)}
 									</Space>
 								);
@@ -580,7 +673,7 @@ export default function TemplateVersionSettings() {
 						},
 						{
 							title: '规格',
-							width: 150,
+							width: 145,
 							render: (_, item) => (
 								<Text type='secondary' style={{fontSize: 12}}>
 									{item.paper || 'A4'} {item.sides || 2}面 · {item.question_count ?? 0}题 / {item.total_points ?? 0}分
@@ -589,7 +682,7 @@ export default function TemplateVersionSettings() {
 						},
 						{
 							title: '操作人 / 时间',
-							width: 170,
+							width: 165,
 							render: (_, item) => (
 								<Space direction='vertical' size={2}>
 									<Text style={{fontSize: 12}}>{item.actor_name || '系统'}</Text>
@@ -601,7 +694,7 @@ export default function TemplateVersionSettings() {
 						},
 						{
 							title: '操作',
-							width: 240,
+							width: 220,
 							render: (_, item) => (
 								<Space size={4}>
 									<Button
@@ -614,8 +707,8 @@ export default function TemplateVersionSettings() {
 										PDF
 									</Button>
 									<Popconfirm
-										title='在原题卡上检出恢复此版本？'
-										description='原工作区会先留存一条保护 Commit，并保留此快照的精确区域坐标（不启用自动重排）。'
+										title='在原题卡上恢复此版本？'
+										description='将先保留当前状态再恢复该版本内容与区域坐标。'
 										okText='确认恢复'
 										cancelText='取消'
 										disabled={!item.target_exists || (!!busyId && busyId !== item.id)}
@@ -627,7 +720,7 @@ export default function TemplateVersionSettings() {
 											loading={busyId === item.id}
 											disabled={!item.target_exists || (!!busyId && busyId !== item.id)}
 										>
-											检出恢复
+											恢复
 										</Button>
 									</Popconfirm>
 									<Popconfirm

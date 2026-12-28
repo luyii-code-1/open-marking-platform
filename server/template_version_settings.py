@@ -19,8 +19,13 @@ from .identifiers import prepare_questions
 from .question_numbers import normalize_definition_numbers
 from .template_checks import asset_ids
 from .template_snapshots import (
+    DRAFT_BRANCH,
+    RELEASE_BRANCH,
     SNAPSHOT_KIND,
+    _summary as snapshot_summary,
+    classify_legacy_branch,
     create_snapshot,
+    fork_to_draft,
     snapshot_digest,
     version_code_for_id,
 )
@@ -95,16 +100,23 @@ def build_export_stamp_text(settings: dict, stamp: dict) -> str:
 def _snapshot_stats(db) -> dict:
     rows = objects(db, SNAPSHOT_KIND)
     by_trigger: dict[str, int] = {}
+    by_branch: dict[str, int] = {DRAFT_BRANCH: 0, RELEASE_BRANCH: 0}
     for row in rows:
         trig = str(row.get('trigger') or 'save')
         by_trigger[trig] = by_trigger.get(trig, 0) + 1
+        b = classify_legacy_branch(row.get('branch'), trig)
+        by_branch[b] = by_branch.get(b, 0) + 1
     return {
         'total': len(rows),
+        'draft': by_branch.get(DRAFT_BRANCH, 0),
+        'release': by_branch.get(RELEASE_BRANCH, 0),
+        'merge_release': by_trigger.get('merge_release', 0),
+        'fork': by_trigger.get('fork', 0),
         'export_pdf': by_trigger.get('export_pdf', 0),
         'publish': by_trigger.get('publish', 0),
         'manual': by_trigger.get('manual', 0),
         'save': by_trigger.get('save', 0),
-        'other': sum(v for k, v in by_trigger.items() if k not in ('export_pdf', 'publish', 'manual', 'save')),
+        'other': sum(v for k, v in by_trigger.items() if k not in ('export_pdf', 'publish', 'manual', 'save', 'merge_release', 'fork')),
     }
 
 
@@ -127,9 +139,7 @@ def _context_maps(db) -> tuple[dict, dict, dict, dict, dict]:
 
 
 def _enrich_summary(snap: dict, projects: dict, subjects: dict, groups: dict, templates: dict, teachers: dict) -> dict:
-    item = {k: v for k, v in snap.items() if k != 'definition'}
-    if not item.get('version_code') and item.get('id'):
-        item['version_code'] = version_code_for_id(item['id'])
+    item = snapshot_summary(snap)
     scope = item.get('scope')
     target_id = item.get('target_id')
     project_name = ''
@@ -190,6 +200,7 @@ def list_all_snapshots(
     q: str = '',
     scope: str = '',
     trigger: str = '',
+    branch: str = '',
     limit: int = 50,
     offset: int = 0,
     current=Depends(system_admin),
@@ -197,6 +208,7 @@ def list_all_snapshots(
     limit = max(1, min(200, int(limit)))
     offset = max(0, int(offset))
     clean_q = q.strip().lstrip('#').lower()
+    clean_branch = branch.strip()
     with connect() as db:
         projects, subjects, groups, templates, teachers = _context_maps(db)
         rows = objects(db, SNAPSHOT_KIND)
@@ -208,6 +220,8 @@ def list_all_snapshots(
             if trigger and snap.get('trigger') != trigger:
                 continue
             enriched = _enrich_summary(snap, projects, subjects, groups, templates, teachers)
+            if clean_branch and enriched.get('branch') != clean_branch:
+                continue
             if clean_q:
                 haystack = ' '.join([
                     str(enriched.get('version_code') or ''),
@@ -290,17 +304,6 @@ def restore_snapshot_from_settings(snapshot_id: str, current=Depends(system_admi
             # Preserve exact restored coordinates unless re-layout is explicitly enabled later.
             clean_def['auto_subjective_layout'] = False
             authorized_assets(db, asset_ids(clean_def), current, for_template=True)
-            create_snapshot(
-                db,
-                scope='teacher',
-                target_id=orig['id'],
-                definition=orig.get('definition') or {},
-                meta=_teacher_meta_snapshot(orig),
-                trigger='restore_backup',
-                label=f"恢复到 #{code} (v{snap.get('version_number', '?')}) 前自动备份",
-                actor=current,
-                dedupe=True,
-            )
             was_locked = orig.get('status') not in ('draft', 'rejected')
             saved = _save(
                 db,
@@ -313,20 +316,31 @@ def restore_snapshot_from_settings(snapshot_id: str, current=Depends(system_admi
                 review_note='',
                 submitted_at=None,
             )
-            branch_name = f"rev-v{snap.get('version_number', 1)}" if was_locked else (snap.get('branch') or 'main')
-            create_snapshot(
-                db,
-                scope='teacher',
-                target_id=orig['id'],
-                definition=saved.get('definition') or clean_def,
-                meta=_teacher_meta_snapshot(saved),
-                trigger='branch' if was_locked else 'checkout',
-                label=f"从版本记录 #{code} (v{snap.get('version_number', '?')}) 检出恢复",
-                actor=current,
-                dedupe=False,
-                parent_id=snap['id'],
-                branch=branch_name,
-            )
+            if was_locked:
+                fork_to_draft(
+                    db,
+                    scope='teacher',
+                    target_id=orig['id'],
+                    definition=saved.get('definition') or clean_def,
+                    meta=_teacher_meta_snapshot(saved),
+                    actor=current,
+                    label=f"从版本记录 #{code} (v{snap.get('version_number', '?')}) Fork 恢复至草稿",
+                    source_release_id=snap['id'],
+                )
+            else:
+                create_snapshot(
+                    db,
+                    scope='teacher',
+                    target_id=orig['id'],
+                    definition=saved.get('definition') or clean_def,
+                    meta=_teacher_meta_snapshot(saved),
+                    trigger='checkout',
+                    label=f"从版本记录 #{code} (v{snap.get('version_number', '?')}) 检出恢复",
+                    actor=current,
+                    dedupe=False,
+                    parent_id=snap['id'],
+                    branch=DRAFT_BRANCH,
+                )
             return {'mode': 'in_place', 'teacher_template': _serialize(saved, current, db=db)}
 
         # scope == 'template'
@@ -355,17 +369,6 @@ def restore_snapshot_from_settings(snapshot_id: str, current=Depends(system_admi
         authorized_assets(db, asset_ids(restored_def), current, for_template=True)
 
         was_locked = target.get('status') in ('published', 'superseded')
-        create_snapshot(
-            db,
-            scope='template',
-            target_id=target['id'],
-            group_id=group['id'],
-            definition=target,
-            trigger='restore_backup',
-            label=f"恢复到 #{code} (v{snap.get('version_number', '?')}) 前自动备份",
-            actor=current,
-            dedupe=True,
-        )
         if was_locked and group.get('template_id') == target['id']:
             put(db, 'groups', {**group, 'template_id': None}, current['id'])
         restored_def.update(
@@ -378,7 +381,7 @@ def restore_snapshot_from_settings(snapshot_id: str, current=Depends(system_admi
         )
         if 'external_sheet' in restored_def:
             restored_def.update(
-                layout_version=3,
+                layout_version=4,
                 notice_template='none',
                 auto_subjective_layout=False,
                 external_trials=deepcopy(target.get('external_trials') or {}),
@@ -386,20 +389,31 @@ def restore_snapshot_from_settings(snapshot_id: str, current=Depends(system_admi
         restored_def.setdefault('notice_template', 'standard-v1')
         set_template_mode(db, group, restored_def, previous=target)
         saved = put(db, 'templates', restored_def, current['id'])
-        branch_name = f"rev-v{snap.get('version_number', 1)}" if was_locked else (snap.get('branch') or 'main')
-        create_snapshot(
-            db,
-            scope='template',
-            target_id=target['id'],
-            group_id=group['id'],
-            definition=saved,
-            trigger='branch' if was_locked else 'checkout',
-            label=f"从版本记录 #{code} (v{snap.get('version_number', '?')}) 检出恢复",
-            actor=current,
-            dedupe=False,
-            parent_id=snap['id'],
-            branch=branch_name,
-        )
+        if was_locked:
+            fork_to_draft(
+                db,
+                scope='template',
+                target_id=target['id'],
+                group_id=group['id'],
+                definition=saved,
+                actor=current,
+                label=f"从版本记录 #{code} (v{snap.get('version_number', '?')}) Fork 恢复至草稿",
+                source_release_id=snap['id'],
+            )
+        else:
+            create_snapshot(
+                db,
+                scope='template',
+                target_id=target['id'],
+                group_id=group['id'],
+                definition=saved,
+                trigger='checkout',
+                label=f"从版本记录 #{code} (v{snap.get('version_number', '?')}) 检出恢复",
+                actor=current,
+                dedupe=False,
+                parent_id=snap['id'],
+                branch=DRAFT_BRANCH,
+            )
         return {'mode': 'in_place', 'template': saved, 'group_id': group['id']}
 
 
@@ -419,7 +433,7 @@ def delete_snapshot_from_settings(snapshot_id: str, current=Depends(system_admin
 @router.post('/snapshots/prune')
 def prune_snapshots(body: PruneSnapshotsBody, current=Depends(system_admin)):
     cutoff = time.time() - body.older_than_days * 86400
-    protected = {'export_pdf', 'publish', 'approve', 'adopt', 'submit', 'restore_backup', 'branch', 'checkout'}
+    protected = {'export_pdf', 'publish', 'approve', 'adopt', 'submit', 'merge_release', 'fork', 'restore_backup', 'branch', 'checkout'}
     if not body.include_manual:
         protected.add('manual')
     with connect() as db:
@@ -428,7 +442,9 @@ def prune_snapshots(body: PruneSnapshotsBody, current=Depends(system_admin)):
         to_remove = [
             s['id']
             for s in rows
-            if float(s.get('created_at') or 0) < cutoff and str(s.get('trigger') or 'save') not in protected
+            if float(s.get('created_at') or 0) < cutoff
+            and classify_legacy_branch(s.get('branch'), s.get('trigger')) != RELEASE_BRANCH
+            and str(s.get('trigger') or 'save') not in protected
         ]
         if to_remove:
             placeholders = ','.join('?' for _ in to_remove)
@@ -450,8 +466,11 @@ def prepare_export_stamp_for_pdf(
     meta: dict | None = None,
     status_label: str = '',
     actor: dict,
+    inline: bool = False,
+    prefer_release: bool = False,
+    commit_id: str | None = None,
 ) -> tuple[str | None, dict]:
-    """Read version settings and pre-compute PDF stamp + pending snapshot without writing to DB."""
+    """Read version settings and resolve existing commit PDF stamp without creating a new commit."""
     from .template_snapshots import prepare_pdf_export_snapshot
 
     settings = read_settings(db)
@@ -467,13 +486,16 @@ def prepare_export_stamp_for_pdf(
         status_label=status_label,
         actor=actor,
         record_snapshot=should_record,
+        inline=inline,
+        prefer_release=prefer_release,
+        commit_id=commit_id,
     )
     stamp_text = build_export_stamp_text(settings, prepared['stamp']) if stamp_enabled else None
     return stamp_text, prepared
 
 
 def finalize_export_stamp_for_pdf(db, prepared: dict, actor: dict) -> tuple[str | None, dict, bool]:
-    """Commit the prepared export_pdf snapshot and signal whether PDF must be re-rendered with updated stamp."""
+    """Apply in-place export_count update on the matching commit; never creates a new commit."""
     from .template_snapshots import commit_pdf_export_snapshot
 
     committed = commit_pdf_export_snapshot(db, prepared, actor)
@@ -485,7 +507,7 @@ def finalize_export_stamp_for_pdf(db, prepared: dict, actor: dict) -> tuple[str 
 
 
 def commit_export_stamp_for_pdf(db, prepared: dict, actor: dict) -> dict:
-    """Commit the prepared export_pdf snapshot once PDF rendering has succeeded."""
+    """Apply in-place export metadata update once PDF rendering has succeeded."""
     _, committed, _ = finalize_export_stamp_for_pdf(db, prepared, actor)
     return committed
 
@@ -500,8 +522,11 @@ def export_stamp_for_pdf(
     meta: dict | None = None,
     status_label: str = '',
     actor: dict,
+    inline: bool = False,
+    prefer_release: bool = False,
+    commit_id: str | None = None,
 ) -> tuple[str | None, dict]:
-    """Read version settings, optionally record an export snapshot, and return (stamp_text, stamp_info)."""
+    """Read version settings, update export count in place on existing commit, and return (stamp_text, stamp_info)."""
     stamp_text, prepared = prepare_export_stamp_for_pdf(
         db,
         scope=scope,
@@ -511,6 +536,9 @@ def export_stamp_for_pdf(
         meta=meta,
         status_label=status_label,
         actor=actor,
+        inline=inline,
+        prefer_release=prefer_release,
+        commit_id=commit_id,
     )
-    stamp = commit_export_stamp_for_pdf(db, prepared, actor)
+    stamp = commit_pdf_export_snapshot(db, prepared, actor)
     return stamp_text, stamp

@@ -2,6 +2,7 @@ import {useState, type ReactNode} from 'react';
 import {
 	Alert,
 	App,
+	Checkbox,
 	Descriptions,
 	Empty,
 	Form,
@@ -30,6 +31,7 @@ import {
 } from './api';
 import {TeacherCollaborators} from './TeacherCollaborators';
 import {statusMeta, teacherTemplateReviewPrompt, type TeacherTemplateRow} from './teacherTemplate';
+import {isProjectArchived} from './templateWorkflow';
 
 const authors = (row: TeacherTemplateRow) => row.author_names?.join('、') || row.owner_name;
 
@@ -68,6 +70,7 @@ export function TemplateLibrary({value, dirty, onCreated, groupId, disabled = fa
 	const [activeTeacherEntry, setActiveTeacherEntry] = useState<TeacherTemplateRow | null>(null);
 	const [adoptSpec, setAdoptSpec] = useState<AdoptTargetValue>(() => createInitialAdoptTarget([]));
 	const [adoptName, setAdoptName] = useState('');
+	const [showArchivedTargets, setShowArchivedTargets] = useState(false);
 	const statistics = !!value.statistics_mode;
 	const busy = !!pending;
 	const compatibleEntries = library.data.filter(row => statistics
@@ -291,13 +294,27 @@ export function TemplateLibrary({value, dirty, onCreated, groupId, disabled = fa
 				: <Form form={useForm} layout='vertical' onFinish={create}>
 					<Form.Item name='entry_id' label='选择版式' rules={[{required: true, message: '请选择版式'}]}><Select showSearch optionFilterProp='label' options={compatibleEntries.map(row => ({label: row.name, value: row.id}))} onChange={setSelected}/></Form.Item>
 					{entry && <Descriptions size='small' column={1} style={{marginBottom: 16}} items={[{label: '版面', children: `${entry.definition.paper} · ${entry.definition.sides === 2 ? '双面' : '单面'} · ${entry.definition.questions.length}题`}, {label: '说明', children: entry.description || '—'}]}/>}
-					{!groupId && <><Form.Item label='目标分组'><Radio.Group value={target} onChange={e => setTarget(e.target.value)} options={[{label: '选择题卡', value: 'group'}, {label: '按科目使用Default', value: 'subject'}]}/></Form.Item>
-						{target === 'group'
-							? <Form.Item name='group_id' label='所属题卡' rules={[{required: true, message: '请选择题卡'}]}><Select showSearch optionFilterProp='label' options={groups.data.filter(g => !g.frozen).map(g => {
-								const s = subjects.data.find(s => s.id === g.subject_id);
-								return {value: g.id, label: `${projects.data.find(p => p.id === s?.project_id)?.name || ''} / ${s?.name || ''} / ${g.name}${g.template_id ? '（已有题卡）' : ''}`};
-							})}/></Form.Item>
-							: <Form.Item name='subject_id' label='所属科目' rules={[{required: true, message: '请选择科目'}]}><Select showSearch optionFilterProp='label' options={subjects.data.map(s => ({value: s.id, label: `${projects.data.find(p => p.id === s.project_id)?.name || ''} / ${s.name}`}))}/></Form.Item>}
+					{!groupId && <><div style={{
+						display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8, gap: 8,
+					}}><Form.Item label='目标分组' style={{marginBottom: 0}}><Radio.Group value={target} onChange={e => setTarget(e.target.value)} options={[{label: '选择题卡', value: 'group'}, {label: '按科目使用Default', value: 'subject'}]}/></Form.Item><Checkbox checked={showArchivedTargets} onChange={e => setShowArchivedTargets(e.target.checked)}>显示已归档</Checkbox></div>
+					{target === 'group'
+						? <Form.Item name='group_id' label='所属题卡' rules={[{required: true, message: '请选择题卡'}]}><Select showSearch optionFilterProp='label' options={groups.data.filter(g => !g.frozen).filter(g => {
+							const s = subjects.data.find(item => item.id === g.subject_id);
+							const p = projects.data.find(item => item.id === s?.project_id);
+							return showArchivedTargets || !isProjectArchived(p);
+						}).map(g => {
+							const s = subjects.data.find(s => s.id === g.subject_id);
+							const p = projects.data.find(p => p.id === s?.project_id);
+							const archived = isProjectArchived(p);
+							return {value: g.id, label: `${p?.name || ''} / ${s?.name || ''} / ${g.name}${archived ? '（已归档）' : g.template_id ? '（已有题卡）' : ''}`};
+						})}/></Form.Item>
+						: <Form.Item name='subject_id' label='所属科目' rules={[{required: true, message: '请选择科目'}]}><Select showSearch optionFilterProp='label' options={subjects.data.filter(s => {
+							const p = projects.data.find(item => item.id === s.project_id);
+							return showArchivedTargets || !isProjectArchived(p);
+						}).map(s => {
+							const p = projects.data.find(p => p.id === s.project_id);
+							return {value: s.id, label: `${p?.name || ''} / ${s.name}${isProjectArchived(p) ? '（已归档）' : ''}`};
+						})}/></Form.Item>}
 					</>}<Form.Item name='name' label='新题卡标题'><Input placeholder={entry?.name || '沿用库内名称'} maxLength={100}/></Form.Item>
 					<Alert type='info' message={statistics ? '创建独立草稿，可继续编辑版式和选项，再审查发布。' : '创建独立草稿，选择后可继续设置答案和版式，再审查发布。'}/>
 				</Form>}

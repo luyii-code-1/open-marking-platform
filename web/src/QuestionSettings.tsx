@@ -21,7 +21,6 @@ import {
 	request,
 	type Question,
 	type Row,
-	type SubjectiveGroupItem,
 	type Template,
 } from './api';
 import {ReviewFrameEditor} from './ReviewFrameEditor';
@@ -30,16 +29,19 @@ import {TagPicker} from './TagPicker';
 import {questionLabel} from './mergeQuestions';
 import {answerLetters} from './objectiveLayout';
 import {
-	compareQuestionNumbers,
-	isMajorQuestionNumber,
 	parseFlexibleQuestionNumber,
 	questionAllNumbers,
 	questionNumberStr,
-	questionSortKey,
 } from './questionNumbers';
 import {ScoringPointsEditor, summarizeScoringPoints} from './ScoringPointsEditor';
 import {updateRegionConfig} from './sheetEditing';
-import {createFreshSubjectiveRegion, initialSubjectiveRegion, resolveRegionConfig} from './sheetRegions';
+import {
+	columnBounds,
+	createFreshSubjectiveRegion,
+	initialSubjectiveRegion,
+	resolveRegionConfig,
+	subjectiveHeaderHeightMm,
+} from './sheetRegions';
 
 export function QuestionSettings({template, question: q, open, readOnly, onClose, onChange, onDelete, onDraw, onSplit, onText}: {template: Template; question?: Question; open: boolean; readOnly: boolean; onClose: () => void; onChange: (patch: Partial<Question>) => void; onDelete: () => void; onDraw: () => void; onSplit: () => void; onText: () => void}) {
 	const [ruleOpen, setRuleOpen] = useState(false),
@@ -76,21 +78,6 @@ export function QuestionSettings({template, question: q, open, readOnly, onClose
 		setNumberDraft(String(parsed));
 	};
 
-	const updateGroupItems = (items: SubjectiveGroupItem[]) => {
-		if (items.length < 2) {
-			return;
-		}
-
-		const sorted = [...items].sort((a, b) => compareQuestionNumbers(a.number, b.number));
-		const totalPoints = Math.round(sorted.reduce((sum, item) => sum + Math.round(Number(item.points || 0) * 100), 0)) / 100;
-		onChange({
-			group_mode: 'single_box',
-			group_items: sorted,
-			number: sorted[0].number,
-			points: totalPoints,
-		});
-	};
-
 	if (template.statistics_mode) {
 		return (
 			<Drawer title={'第 ' + q.number + ' 题设置'} width={420} open={open} onClose={onClose} extra={<Button onClick={onClose}>完成</Button>}>
@@ -117,106 +104,19 @@ export function QuestionSettings({template, question: q, open, readOnly, onClose
 				)
 				: q.group_items?.length
 					? (
-						<Form.Item label={`单框主观题组（共 ${q.group_items.length} 空 · 合计 ${q.points} 分）`}>
+						<Form.Item label={`单框主观题组（共 ${q.group_items.length} 题 · 合计 ${q.points} 分）`}>
 							<Space direction='vertical' size={8} style={{width: '100%'}}>
 								<Space wrap style={{justifyContent: 'space-between', width: '100%'}}>
-									<Tag color='blue'>单框联立：可整框拖动，在阅卷池灵活拆合给分</Tag>
-									<Button size='small' disabled={readOnly} onClick={onSplit}>拆分为独立小题</Button>
+									<Tag color='blue'>历史题组（只读）</Tag>
+									<Button size='small' disabled={readOnly} onClick={onSplit}>拆分为独立题目</Button>
 								</Space>
-								{q.group_items.map((item, idx) => (
-									<Space key={`${item.number}-${idx}`} size={6} style={{width: '100%'}}>
-										<Input
-											size='small'
-											style={{width: 96}}
-											defaultValue={String(item.number)}
-											key={`${q.id}-gi-${idx}-${item.number}`}
-											aria-label={`第${idx + 1}个小题号`}
-											onBlur={e => {
-												const parsed = parseFlexibleQuestionNumber(e.target.value);
-												if (parsed === null || !isMajorQuestionNumber(parsed)) {
-													if (parsed !== null) {
-														message.warning('主观题组仅用于大题间合组（请使用正整数题号）');
-													}
-
-													e.target.value = String(item.number);
-													return;
-												}
-
-												if (questionNumberStr(parsed) === questionNumberStr(item.number)) {
-													return;
-												}
-
-												const conflict = template.questions.some(other =>
-													other.id === q.id
-														? q.group_items!.some((g, i) => i !== idx && questionNumberStr(g.number) === questionNumberStr(parsed))
-														: questionAllNumbers(other).some(n => questionNumberStr(n) === questionNumberStr(parsed)),
-												);
-												if (conflict) {
-													message.warning(`题号 ${parsed} 重复`);
-													e.target.value = String(item.number);
-													return;
-												}
-
-												updateGroupItems(q.group_items!.map((g, i) => (i === idx ? {...g, number: parsed} : g)));
-											}}
-											onPressEnter={e => (e.target as HTMLInputElement).blur()}
-										/>
-										<InputNumber
-											size='small'
-											min={0.01}
-											precision={2}
-											style={{width: 88}}
-											value={item.points}
-											addonAfter='分'
-											onChange={pts => {
-												if (pts !== null && pts > 0) {
-													updateGroupItems(q.group_items!.map((g, i) => (i === idx ? {...g, points: pts} : g)));
-												}
-											}}
-										/>
-										{q.group_items!.length > 2 && (
-											<Button
-												size='small'
-												type='text'
-												danger
-												icon={<DeleteOutlined />}
-												disabled={readOnly}
-												onClick={() => updateGroupItems(q.group_items!.filter((_, i) => i !== idx))}
-											/>
-										)}
-									</Space>
-								))}
-								<Button
-									size='small'
-									icon={<PlusOutlined />}
-									disabled={readOnly}
-									onClick={() => {
-										const used = new Set(template.questions.flatMap(questionAllNumbers).map(questionNumberStr));
-										const last = q.group_items![q.group_items!.length - 1];
-										let nextNum: string | number;
-										if (typeof last.number === 'string' && last.number.includes('.')) {
-											const segs = last.number.split('.');
-											const prefix = segs.slice(0, -1).join('.');
-											let tail = Number(segs[segs.length - 1]) + 1;
-											while (used.has(`${prefix}.${tail}`)) {
-												tail++;
-											}
-
-											nextNum = `${prefix}.${tail}`;
-										} else {
-											let n = questionSortKey(last.number)[0] + 1;
-											while (used.has(String(n))) {
-												n++;
-											}
-
-											nextNum = n;
-										}
-
-										updateGroupItems([...q.group_items!, {number: nextNum, points: last.points || 1}]);
-									}}
-								>
-									添加成员小题
-								</Button>
+								<Space wrap size={[6, 6]}>
+									{q.group_items.map((item, idx) => (
+										<Tag key={`${item.number}-${idx}`} style={{marginInlineEnd: 0}}>
+											第 {item.label || item.number} 题 · {item.points} 分
+										</Tag>
+									))}
+								</Space>
 							</Space>
 						</Form.Item>
 					)
@@ -433,8 +333,21 @@ export function QuestionSettings({template, question: q, open, readOnly, onClose
 													disabled={readOnly}
 													checked={rcfg.show_number}
 													onChange={e => {
+														const prevCfg = resolveRegionConfig(q, region, index);
 														const updated = updateRegionConfig(q, index, {show_number: e.target.checked});
-														onChange({regions: updated.regions, ...(index === 0 ? {show_number: updated.show_number} : {})});
+														const nextReg = updated.regions[index];
+														const nextCfg = resolveRegionConfig(updated, nextReg, index);
+														const label = String(updated.print_label || updated.number || '');
+														const oldH = subjectiveHeaderHeightMm(prevCfg.show_number, label, prevCfg.note, region.width);
+														const newH = subjectiveHeaderHeightMm(nextCfg.show_number, label, nextCfg.note, nextReg.width);
+														const delta = (newH.headerTopMm + newH.extraHeightMm) - (oldH.headerTopMm + oldH.extraHeightMm);
+														const bounds = columnBounds(template, nextReg.page, nextReg.x + (nextReg.width / 2));
+														const maxH = Math.max(12, bounds.bottom - nextReg.y);
+														const nextH = Math.abs(delta) > 0.001
+															? Math.round(Math.max(12, Math.min(maxH, nextReg.height + delta)) * 1000) / 1000
+															: nextReg.height;
+														const regions = updated.regions.map((r, i) => (i === index ? {...r, height: nextH, min_height: nextH} : r));
+														onChange({regions, ...(index === 0 ? {show_number: updated.show_number} : {})});
 													}}
 												>
 													显示系统题号

@@ -78,6 +78,7 @@ def trim_note_html(html):
 
 
 AUTO_FORBIDDEN_MIN_GAP_MM = 34.0  # > 4 lines at 8.5mm/line
+LINE_BOTTOM_PAD_MM = 1.2
 
 REGION_CONFIG_KEYS = (
     'style',
@@ -459,10 +460,10 @@ def _segment_usable_line_height(prompt_for_req, template, slot_w: float, seg_h: 
         custom_bottom = _custom_image_bottom_mm(prompt_for_req) if has_img else None
         img_h = 0.0 if (not has_img or custom_bottom is not None) else max(0.0, float(prompt_for_req.get('image_height', 25) or 0))
         area_top = header_top + note_extra + top_pad + text_h
-        body_bottom = seg_h - 1.5 - img_h
+        body_bottom = seg_h - LINE_BOTTOM_PAD_MM - img_h
         return max(0.0, body_bottom - area_top)
     area_top = 2.0 + top_pad + text_h
-    body_bottom = seg_h - 1.5
+    body_bottom = seg_h - LINE_BOTTOM_PAD_MM
     return max(0.0, body_bottom - area_top)
 
 
@@ -511,8 +512,11 @@ def required_height(question,width,template,*,for_validation=False,has_region=Tr
     style=question.get('style','line')
     answer=0
     if style=='line':
+        line_base_h = header_top + note_extra + top_pad + text + image
+        if custom_bottom is not None:
+            line_base_h = max(line_base_h, custom_bottom + LINE_BOTTOM_PAD_MM)
+        spacing = _line_spacing_mm(question)
         if question.get('line_fill') is True:
-            spacing = _line_spacing_mm(question)
             if for_validation or has_region:
                 answer = spacing
             else:
@@ -526,7 +530,8 @@ def required_height(question,width,template,*,for_validation=False,has_region=Tr
             if lines == 0:
                 answer = 0
             else:
-                answer=(lines-1)*7.2 if for_validation else lines*8.5
+                answer=(lines-1)*min(7.2, spacing) if for_validation else lines*spacing
+        return math.ceil((line_base_h+answer+LINE_BOTTOM_PAD_MM)*1000)/1000
     elif style=='grid':answer=question.get('cell_size',8)
     return math.ceil((base_h+answer)*1000)/1000
 
@@ -555,11 +560,13 @@ def content_min_height(question, width, template):
     has_image = bool(question.get('image_asset_id'))
     custom_bottom = _custom_image_bottom_mm(question) if has_image else None
     image = 0 if (not has_image or custom_bottom is not None) else max(0.0, float(question.get('image_height', 25) or 0))
-    base_h = header_top + 2.5 + note_extra + top_pad + text + image
+    is_line = question.get('style', 'line') == 'line'
+    pad = LINE_BOTTOM_PAD_MM if is_line else 2.5
+    base_h = header_top + (0.0 if is_line else 2.5) + note_extra + top_pad + text + image
     if custom_bottom is not None:
-        base_h = max(base_h, custom_bottom + 1.5)
-    min_answer = _line_spacing_mm(question) if question.get('style', 'line') == 'line' else (float(question.get('cell_size', 8) or 8) if question.get('style') == 'grid' else 6.0)
-    return max(18.0, math.ceil((base_h + min_answer) * 1000) / 1000)
+        base_h = max(base_h, custom_bottom + (LINE_BOTTOM_PAD_MM if is_line else 1.5))
+    min_answer = _line_spacing_mm(question) if is_line else (float(question.get('cell_size', 8) or 8) if question.get('style') == 'grid' else 6.0)
+    return max(18.0, math.ceil((base_h + min_answer + (pad if is_line else 0.0)) * 1000) / 1000)
 
 
 def compute_auto_forbidden_regions(template):
@@ -572,7 +579,7 @@ def compute_auto_forbidden_regions(template):
         {
             'page': page,
             'x': math.ceil((12 + column * (panel_width + 8) - 1e-8) * 1000) / 1000,
-            'top': 100 if not manual_binding(template) or (page == 1 and column == 0) else 35,
+            'top': sheet_style.body_top(template, page, column),
             'width': math.floor((panel_width + 1e-8) * 10) / 10,
             'bottom': sheet_style.BODY_BOTTOM,
         }
@@ -659,7 +666,7 @@ def reflow(template, *, strict=True):
     if type(count) is not int or count not in ((2,3) if value['paper']=='A3' else (1,)):raise ValueError('分栏数量无效')
     panel_width=(width-24-(count-1)*8)/count
     slots=[{'page':page,'x':math.ceil((12+column*(panel_width+8)-1e-8)*1000)/1000,
-            'top':100 if not manual_binding(value) or page==1 and column==0 else 35,
+            'top':sheet_style.body_top(value,page,column),
             'width':math.floor((panel_width+1e-8)*10)/10,'bottom':sheet_style.BODY_BOTTOM}
            for page in range(1,value['sides']+1) for column in range(count)]
     def slot_for(region):

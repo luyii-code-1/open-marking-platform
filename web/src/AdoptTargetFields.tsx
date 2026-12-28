@@ -1,5 +1,7 @@
+import {useState} from 'react';
 import {
 	Alert,
+	Checkbox,
 	Input,
 	Radio,
 	Select,
@@ -8,7 +10,9 @@ import {
 } from 'antd';
 import {GRADE_PRESETS, SUBJECT_PRESETS, TagPicker} from './TagPicker';
 import {gradeColor} from './SchoolTags';
+import {isProjectArchived} from './templateWorkflow';
 import type {Row} from './api';
+import type {TemplateOptionGroup, TemplateOptionSubject} from './teacherTemplate';
 
 const {Text} = Typography;
 
@@ -20,23 +24,36 @@ export type AdoptTargetValue = {
 	subjectName: string;
 	gradeName: string;
 	groupId: string;
+	groupName?: string;
 };
 
 export function createInitialAdoptTarget(
 	projects: Row[],
-	options?: {targetGroupId?: string; subjectName?: string; projectId?: string; gradeName?: string},
+	options?: {
+		targetGroupId?: string;
+		subjectName?: string;
+		projectId?: string;
+		gradeName?: string;
+		groupName?: string;
+		optionGroups?: TemplateOptionGroup[];
+	},
 ): AdoptTargetValue {
-	const examProjects = projects.filter(p => (p.category || 'exam') === 'exam');
+	const examProjects = projects.filter(p => (p.category || 'exam') === 'exam' && !isProjectArchived(p));
 	const matchedProject = options?.projectId ? examProjects.find(p => p.id === options.projectId) : undefined;
 	const defaultProject = matchedProject || examProjects.find(p => p.exam_status !== 'completed') || examProjects[0];
+	const targetOptGroup = options?.targetGroupId && options.optionGroups
+		? options.optionGroups.find(g => g.id === options.targetGroupId)
+		: undefined;
+	const usableTargetGroup = options?.targetGroupId && (!options.optionGroups || (targetOptGroup && targetOptGroup.can_replace !== false));
 	return {
-		mode: options?.targetGroupId ? 'group' : 'project',
+		mode: usableTargetGroup ? 'group' : 'project',
 		projectSource: examProjects.length ? 'existing' : 'new',
 		projectId: defaultProject?.id || '',
 		projectName: '',
 		subjectName: options?.subjectName || '',
 		gradeName: options?.gradeName || '',
-		groupId: options?.targetGroupId || '',
+		groupId: usableTargetGroup ? (options?.targetGroupId || '') : '',
+		groupName: options?.groupName || '',
 	};
 }
 
@@ -72,6 +89,7 @@ export function buildAdoptPayload(target: AdoptTargetValue): {error?: string; pa
 				: {project_name: target.projectName.trim()}),
 			subject_name: target.subjectName.trim(),
 			grade_name: target.gradeName.trim(),
+			...(target.groupName?.trim() ? {group_name: target.groupName.trim()} : {}),
 		},
 	};
 }
@@ -84,7 +102,14 @@ export function AdoptTargetFields({
 	groups,
 	grades,
 	subjectTags,
+	examSubjects,
+	optionGroups,
 	disabled = false,
+	showArchived: controlledShowArchived,
+	onShowArchivedChange,
+	allowArchivedSelect = true,
+	allowGroupName = false,
+	showCreateHint = true,
 }: {
 	value: AdoptTargetValue;
 	onChange: (next: AdoptTargetValue) => void;
@@ -93,11 +118,36 @@ export function AdoptTargetFields({
 	groups: Row[];
 	grades: Row[];
 	subjectTags: Row[];
+	examSubjects?: TemplateOptionSubject[];
+	optionGroups?: TemplateOptionGroup[];
 	disabled?: boolean;
+	showArchived?: boolean;
+	onShowArchivedChange?: (next: boolean) => void;
+	allowArchivedSelect?: boolean;
+	allowGroupName?: boolean;
+	showCreateHint?: boolean;
 }) {
-	const examProjects = projects.filter(p => (p.category || 'exam') === 'exam');
+	const [internalShowArchived, setInternalShowArchived] = useState(false);
+	const showArchived = controlledShowArchived ?? internalShowArchived;
+	const setShowArchived = (next: boolean) => {
+		if (onShowArchivedChange) {
+			onShowArchivedChange(next);
+		} else {
+			setInternalShowArchived(next);
+		}
+	};
+
+	const allExamProjects = projects.filter(p => (p.category || 'exam') === 'exam');
+	const archivedIds = new Set(allExamProjects.filter(p => isProjectArchived(p)).map(p => String(p.id)));
+	const examProjects = showArchived
+		? allExamProjects
+		: allExamProjects.filter(p => !archivedIds.has(String(p.id)));
+	const selectableProjects = allowArchivedSelect
+		? examProjects
+		: examProjects.filter(p => !archivedIds.has(String(p.id)));
+	const subjectList = examSubjects && examSubjects.length ? examSubjects : subjects;
 	const projectSubjectNames = value.projectSource === 'existing' && value.projectId
-		? subjects.filter(s => s.project_id === value.projectId).map(s => String(s.name || '').trim())
+		? subjectList.filter(s => s.project_id === value.projectId).map(s => String(s.name || '').trim())
 		: [];
 	const subjectOptions = [
 		...new Set([
@@ -114,30 +164,74 @@ export function AdoptTargetFields({
 		color: gradeColor(name),
 	}));
 
-	const groupOptions = groups
-		.filter(g => !g.frozen && !g.statistics_mode)
-		.map(g => {
-			const s = subjects.find(item => item.id === g.subject_id);
-			const p = projects.find(item => item.id === s?.project_id);
-			return {
-				value: g.id,
-				label: `${p?.name || ''} / ${s?.name || ''} / ${g.grade_name || '待设年级'} · ${g.name}${g.template_id ? '（已有题卡）' : ''}`,
-			};
-		});
+	const projectMap = new Map(allExamProjects.map(p => [String(p.id), p]));
+	const subjectMap = new Map(subjectList.map(s => [String(s.id), s]));
+	const gradeMap = new Map(grades.map(g => [String(g.id), String(g.name || '')]));
+
+	const enrichedGroupOptions = optionGroups
+		? optionGroups
+			.filter(g => showArchived || !archivedIds.has(String(g.project_id)))
+			.map(g => {
+				const proj = projectMap.get(String(g.project_id));
+				const subj = subjectMap.get(String(g.subject_id));
+				const gradeLabel = (g.grade_id && gradeMap.get(String(g.grade_id))) || '待设年级';
+				const blocked = g.can_replace === false || !!g.frozen || !!g.has_scans || (!allowArchivedSelect && archivedIds.has(String(g.project_id)));
+				const reason = g.replace_block_reason || (g.frozen ? '成绩已发布或已冻结' : g.has_scans ? '已有扫描或阅卷数据' : archivedIds.has(String(g.project_id)) ? '考试已归档' : '');
+				const suffix = blocked
+					? `（不可选：${reason || '已锁定'}）`
+					: g.has_published_template
+						? `（已有正式版 R${g.published_revision || 1}，将替换）`
+						: '';
+				return {
+					value: g.id,
+					disabled: blocked,
+					label: `${proj?.name || ''} / ${subj?.name || ''} / ${gradeLabel} · ${g.name}${suffix}`,
+				};
+			})
+		: groups
+			.filter(g => !g.frozen && !g.statistics_mode)
+			.filter(g => {
+				const s = subjectMap.get(String(g.subject_id));
+				const pid = String(s?.project_id || '');
+				return showArchived || !archivedIds.has(pid);
+			})
+			.map(g => {
+				const s = subjectMap.get(String(g.subject_id));
+				const pid = String(s?.project_id || '');
+				const p = projectMap.get(pid);
+				const archived = archivedIds.has(pid);
+				return {
+					value: g.id,
+					disabled: !allowArchivedSelect && archived,
+					label: `${p?.name || ''} / ${s?.name || ''} / ${g.grade_name || '待设年级'} · ${g.name}${archived ? '（已归档）' : g.template_id ? '（已有题卡）' : ''}`,
+				};
+			});
+
+	const selectedOptionGroup = value.mode === 'group' && value.groupId && optionGroups
+		? optionGroups.find(g => g.id === value.groupId)
+		: undefined;
 
 	return (
 		<Space direction='vertical' size={12} style={{width: '100%'}}>
-			<div>
-				<div style={{fontSize: 13, fontWeight: 500, marginBottom: 6}}>归入方式</div>
+			<div style={{
+				display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap',
+			}}>
 				<Radio.Group
 					disabled={disabled}
 					value={value.mode}
 					onChange={e => onChange({...value, mode: e.target.value})}
 					options={[
-						{label: '新建到考试项目（选学科与年级）', value: 'project'},
-						{label: '导入到已有题卡分组', value: 'group'},
+						{label: '新建到考试项目', value: 'project'},
+						{label: '选择已有题卡', value: 'group'},
 					]}
 				/>
+				<Checkbox
+					disabled={disabled}
+					checked={showArchived}
+					onChange={e => setShowArchived(e.target.checked)}
+				>
+					显示已归档
+				</Checkbox>
 			</div>
 
 			{value.mode === 'project'
@@ -154,7 +248,7 @@ export function AdoptTargetFields({
 									value={value.projectSource}
 									onChange={e => onChange({...value, projectSource: e.target.value})}
 									options={[
-										{label: '选择已有考试', value: 'existing', disabled: !examProjects.length},
+										{label: '选择已有考试', value: 'existing', disabled: !selectableProjects.length && !examProjects.length},
 										{label: '新建考试项目', value: 'new'},
 									]}
 								/>
@@ -166,13 +260,21 @@ export function AdoptTargetFields({
 										optionFilterProp='label'
 										style={{width: '100%'}}
 										disabled={disabled}
-										placeholder='选择要归入的考试项目'
+										placeholder='选择目标考试项目'
 										value={value.projectId || undefined}
 										onChange={projectId => onChange({...value, projectId})}
-										options={examProjects.map(p => ({
-											value: p.id,
-											label: p.name,
-										}))}
+										options={examProjects.map(p => {
+											const archived = archivedIds.has(String(p.id));
+											return {
+												value: p.id,
+												disabled: !allowArchivedSelect && archived,
+												label: archived
+													? `${p.name}（已归档）`
+													: p.exam_status === 'completed'
+														? `${p.name}（已结束）`
+														: p.name,
+											};
+										})}
 									/>
 								)
 								: (
@@ -212,27 +314,51 @@ export function AdoptTargetFields({
 							/>
 						</div>
 
-						<Alert
-							type='success'
-							showIcon
-							message={<Text style={{fontSize: 12.5}}>将自动在所选考试项目的对应学科与年级下新建题卡并直接归入，无需预先创建题卡。</Text>}
-						/>
+						{allowGroupName && (
+							<div>
+								<div style={{fontSize: 13, fontWeight: 500, marginBottom: 6}}>题卡组名称（选填）</div>
+								<Input
+									maxLength={100}
+									disabled={disabled}
+									placeholder='留空将自动使用默认题卡组或按题卡名创建'
+									value={value.groupName || ''}
+									onChange={e => onChange({...value, groupName: e.target.value})}
+								/>
+							</div>
+						)}
+
+						{showCreateHint && (
+							<Alert
+								type='info'
+								showIcon
+								message={<Text style={{fontSize: 12.5}}>若对应考试、学科、年级或题卡组不存在，将自动创建并归入。</Text>}
+							/>
+						)}
 					</>
 				)
 				: (
-					<div>
-						<div style={{fontSize: 13, fontWeight: 500, marginBottom: 6}}>目标已有题卡</div>
-						<Select
-							showSearch
-							optionFilterProp='label'
-							style={{width: '100%'}}
-							disabled={disabled}
-							placeholder='搜索考试项目 / 科目 / 年级 / 题卡'
-							value={value.groupId || undefined}
-							onChange={groupId => onChange({...value, groupId})}
-							options={groupOptions}
-						/>
-					</div>
+					<Space direction='vertical' size={8} style={{width: '100%'}}>
+						<div>
+							<div style={{fontSize: 13, fontWeight: 500, marginBottom: 6}}>目标已有题卡</div>
+							<Select
+								showSearch
+								optionFilterProp='label'
+								style={{width: '100%'}}
+								disabled={disabled}
+								placeholder='搜索考试项目 / 科目 / 年级 / 题卡'
+								value={value.groupId || undefined}
+								onChange={groupId => onChange({...value, groupId})}
+								options={enrichedGroupOptions}
+							/>
+						</div>
+						{selectedOptionGroup?.has_published_template && selectedOptionGroup.can_replace !== false && (
+							<Alert
+								type='warning'
+								showIcon
+								message={<Text style={{fontSize: 12.5}}>该题卡已有未扫描的正式版 R{selectedOptionGroup.published_revision || 1}，继续发布将生成新版本替换。</Text>}
+							/>
+						)}
+					</Space>
 				)}
 		</Space>
 	);

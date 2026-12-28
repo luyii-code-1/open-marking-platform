@@ -95,6 +95,11 @@ const CHAT_EVENT_TYPES = new Set([
 	'chat_watch_revoked',
 	'chat_screen_state',
 	'chat_voice_chunk',
+	'chat_settings_updated',
+	'chat_watch_invite',
+	'chat_watch_invite_response',
+	'chat_screen_state_failed',
+	'chat_voice_denied',
 ]);
 
 export function sendChatSignal(payload: Record<string, unknown>): boolean {

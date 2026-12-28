@@ -22,7 +22,16 @@ from .template_errors import TemplateValidationError
 from .identifiers import prepare_questions
 from .question_numbers import normalize_definition_numbers
 from .subject_sections import normalize_subject_sections
-from .template_snapshots import create_snapshot, diff_snapshots, get_snapshot, list_snapshots
+from .template_snapshots import (
+    DRAFT_BRANCH,
+    create_snapshot,
+    diff_snapshots,
+    fork_to_draft,
+    get_snapshot,
+    latest_release_commit,
+    latest_snapshot,
+    list_snapshots,
+)
 
 router=APIRouter()
 _LOGGER = logging.getLogger(__name__)
@@ -32,7 +41,7 @@ _preview_cache:OrderedDict[tuple[str,int,str],tuple[bytes,str,tuple[str,...]]]=O
 _PREVIEW_CACHE_MAX=128
 _inflight_lock=threading.Lock()
 _inflight_events:dict[tuple[str,int,str],threading.Event]={}
-DEFINITION_FIELDS=('name','subtitle','font_size','leading','typography','paper','sides','candidate_length','layout_version','sheet_columns','notice_template','notice_layout','print_style','column_frame','uniform_subjective','auto_subjective_layout','auto_split_across_pages','auto_forbidden_regions','objective_groups','print_notes','forbidden_regions','redact_regions','background_assets','background_boxes','background_asset_id','external_sheet','candidate_enabled','statistics_layout','answers_deferred','subjective_number_migrated','subject_sections','questions')
+DEFINITION_FIELDS=('name','subtitle','font_size','leading','typography','paper','sides','candidate_length','layout_version','fiducial_mode','positioning_markers','sheet_columns','notice_template','notice_layout','print_style','column_frame','uniform_subjective','auto_subjective_layout','auto_split_across_pages','auto_forbidden_regions','objective_groups','print_notes','forbidden_regions','redact_regions','background_assets','background_boxes','background_asset_id','external_sheet','candidate_enabled','statistics_layout','answers_deferred','subjective_number_migrated','subject_sections','questions')
 
 
 @router.get('/templates/versions')
@@ -96,7 +105,7 @@ def save_draft_in_db(db,group_id,identifier,body,current):
     value={k:deepcopy(definition[k]) for k in DEFINITION_FIELDS if k in definition}
     value.update(id=identifier,group_id=group_id,status='draft',revision=(old or {}).get('revision',0),draft_version=version+1,draft_request_id=body['request_id'],draft_signature=signature)
     if 'external_sheet' in value:
-        value.update(layout_version=3, notice_template='none', auto_subjective_layout=False,
+        value.update(layout_version=4, notice_template='none', auto_subjective_layout=False,
                      external_trials=(old or {}).get('external_trials', {}))
     value.setdefault('notice_template','standard-v1')
     from .sheet_style import defaults
@@ -128,6 +137,7 @@ def save_draft_in_db(db,group_id,identifier,body,current):
         trigger='save',
         actor=current,
         dedupe=True,
+        branch=DRAFT_BRANCH,
     )
     return draft
 
@@ -143,7 +153,6 @@ def list_template_snapshots(identifier: str, current=Depends(admin)):
 def create_template_snapshot(identifier: str, body: dict | None = None, current=Depends(admin)):
     payload = body or {}
     label = str(payload.get('label') or '').strip()
-    branch = str(payload.get('branch') or '').strip()[:32] or None
     if len(label) > 80:
         raise HTTPException(422, '提交说明不能超过 80 字')
     with connect() as db:
@@ -159,7 +168,7 @@ def create_template_snapshot(identifier: str, body: dict | None = None, current=
             label=label,
             actor=current,
             dedupe=False,
-            branch=branch,
+            branch=DRAFT_BRANCH,
         )
 
 
@@ -168,7 +177,7 @@ def diff_template_snapshot(identifier: str, snapshot_id: str, base_id: str | Non
     with connect() as db:
         require(db, identifier, 'templates')
         target = get_snapshot(db, snapshot_id, scope='template', target_id=identifier)
-        resolved_base_id = base_id or target.get('parent_id')
+        resolved_base_id = base_id or target.get('parent_id') or target.get('merged_from_id')
         if not resolved_base_id:
             all_snaps = list_snapshots(db, scope='template', target_id=identifier)
             row_meta = next((s for s in all_snaps if s['id'] == snapshot_id), None)
@@ -211,21 +220,9 @@ def branch_template(identifier: str, body: dict | None = None, current=Depends(a
         base_version = payload.get('base_version')
         if base_version is not None and base_version != template.get('draft_version', 0):
             raise HTTPException(409, '题卡版本已更新，请重新载入后重试')
-        status_note = (
-            f"第 {template.get('revision', 0)} 版发布态"
-            if template.get('status') == 'published'
-            else ('历史版本' if template.get('status') == 'superseded' else '当前草稿')
-        )
-        base_snap = create_snapshot(
-            db,
-            scope='template',
-            target_id=identifier,
-            group_id=group['id'],
-            definition=template,
-            trigger='restore_backup',
-            label=f"新建分支前保留（{status_note}）",
-            actor=current,
-            dedupe=True,
+        source_snap = (
+            latest_release_commit(db, scope='template', target_id=identifier)
+            or latest_snapshot(db, scope='template', target_id=identifier)
         )
         if group.get('template_id') == identifier:
             put(db, 'groups', {**group, 'template_id': None}, current['id'])
@@ -235,22 +232,19 @@ def branch_template(identifier: str, body: dict | None = None, current=Depends(a
             draft_version=template.get('draft_version', 0) + 1,
         )
         saved = put(db, 'templates', updated, current['id'])
-        branch_name = str(payload.get('branch') or '').strip()[:32] or f"rev-v{base_snap.get('version_number', 1)}"
-        label = str(payload.get('label') or '').strip()[:80] or f"从 v{base_snap.get('version_number', '?')} 新建修改分支「{branch_name}」"
-        create_snapshot(
+        src_ver = source_snap.get('version_number', '?') if source_snap else '?'
+        label = str(payload.get('label') or '').strip()[:80] or f"从 v{src_ver} Fork 至草稿"
+        fork_to_draft(
             db,
             scope='template',
             target_id=identifier,
             group_id=group['id'],
             definition=saved,
-            trigger='branch',
-            label=label,
             actor=current,
-            dedupe=False,
-            parent_id=base_snap['id'],
-            branch=branch_name,
+            label=label,
+            source_release_id=source_snap['id'] if source_snap else None,
         )
-        return {'mode': 'in_place', 'template': saved, 'branch': branch_name}
+        return {'mode': 'in_place', 'template': saved, 'branch': DRAFT_BRANCH}
 
 
 @router.post('/templates/{identifier}/snapshots/{snapshot_id}/restore')
@@ -289,17 +283,6 @@ def restore_template_snapshot(identifier: str, snapshot_id: str, body: dict | No
         if base_version is not None and base_version != template.get('draft_version', 0):
             raise HTTPException(409, '草稿已更新，请重新载入后再恢复历史版本')
         was_locked = template.get('status') in ('published', 'superseded')
-        create_snapshot(
-            db,
-            scope='template',
-            target_id=identifier,
-            group_id=group['id'],
-            definition=template,
-            trigger='restore_backup',
-            label=f"切换到 v{snap.get('version_number', '?')} 前自动备份",
-            actor=current,
-            dedupe=True,
-        )
         if was_locked and group.get('template_id') == identifier:
             put(db, 'groups', {**group, 'template_id': None}, current['id'])
         restored_def.update(
@@ -310,27 +293,37 @@ def restore_template_snapshot(identifier: str, snapshot_id: str, body: dict | No
             draft_version=template.get('draft_version', 0) + 1,
         )
         if 'external_sheet' in restored_def:
-            restored_def.update(layout_version=3, notice_template='none', auto_subjective_layout=False,
+            restored_def.update(layout_version=4, notice_template='none', auto_subjective_layout=False,
                                 external_trials=deepcopy(template.get('external_trials') or {}))
         restored_def.setdefault('notice_template', 'standard-v1')
         from .statistics_projects import set_template_mode
         set_template_mode(db, group, restored_def, previous=template)
         saved = put(db, 'templates', restored_def, current['id'])
-        explicit_branch = str(payload.get('branch') or '').strip()[:32] or None
-        branch_name = explicit_branch or (f"rev-v{snap.get('version_number', 1)}" if was_locked else None)
-        create_snapshot(
-            db,
-            scope='template',
-            target_id=identifier,
-            group_id=group['id'],
-            definition=saved,
-            trigger='branch' if branch_name else 'checkout',
-            label=(f"从 v{snap.get('version_number', '?')} 建分支「{branch_name}」" if branch_name else f"检出 v{snap.get('version_number', '?')}"),
-            actor=current,
-            dedupe=False,
-            parent_id=snap['id'],
-            branch=branch_name or snap.get('branch') or 'main',
-        )
+        if was_locked:
+            fork_to_draft(
+                db,
+                scope='template',
+                target_id=identifier,
+                group_id=group['id'],
+                definition=saved,
+                actor=current,
+                label=f"从 v{snap.get('version_number', '?')} Fork 恢复至草稿",
+                source_release_id=snap['id'],
+            )
+        else:
+            create_snapshot(
+                db,
+                scope='template',
+                target_id=identifier,
+                group_id=group['id'],
+                definition=saved,
+                trigger='checkout',
+                label=f"检出 v{snap.get('version_number', '?')}",
+                actor=current,
+                dedupe=False,
+                parent_id=snap['id'],
+                branch=DRAFT_BRANCH,
+            )
         return {'mode': 'in_place', 'template': saved}
 
 
@@ -433,7 +426,7 @@ def instantiate(identifier:str,body:dict,current=Depends(admin)):
         set_template_mode(db,group,definition)
         name=body.get('name',entry['name'])
         if not isinstance(name,str) or not 1<=len(name.strip())<=100:raise HTTPException(422,'请填写100字以内题卡标题')
-        definition.update(name=name.strip(),group_id=group['id'],revision=0,draft_version=1,status='draft',layout_version=3 if 'external_sheet' in definition else 4,library_id=identifier)
+        definition.update(name=name.strip(),group_id=group['id'],revision=0,draft_version=1,status='draft',layout_version=4,library_id=identifier)
         definition.setdefault('notice_template','standard-v1')
         from .sheet_style import defaults
         from .richtext import sanitize_template_html
@@ -528,7 +521,7 @@ def preview_template(body:dict,page:int=1,format:str='svg',current=Depends(user)
         errors=issues(body)
         if errors:raise HTTPException(422,'；'.join(errors))
     check_assets(body,current)
-    template={**body,'id':body.get('id') or '00000000-0000-4000-8000-000000000000','revision':body.get('revision',0),'layout_version':body.get('layout_version',3 if 'external_sheet' in body else 4)}
+    template={**body,'id':body.get('id') or '00000000-0000-4000-8000-000000000000','revision':body.get('revision',0),'layout_version':body.get('layout_version',4)}
     return render_preview(template,page,strict=bool(body.get('external_sheet')),output_format=format)
 
 

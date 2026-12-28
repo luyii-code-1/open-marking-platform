@@ -171,7 +171,8 @@ def test_shared_card_requires_current_agreement_then_explicit_submission(workspa
     # Stale version cannot branch a second time after in-place branch transition.
     change(client, claire, original, 'revise', error=409)
     snaps = client.get(f"{CARDS}/{original['id']}/snapshots", headers=alice).raise_for_status().json()
-    assert any(s['trigger'] == 'branch' for s in snaps)
+    assert any(s['trigger'] == 'fork' and s['branch'] == 'draft' for s in snaps)
+    assert not any(s['trigger'] == 'restore_backup' for s in snaps)
     revision = change(client, alice, revision, name='技术修订')
     replacement = push(revision)
     assert replacement['id'] == original['id'] and replacement['status'] == 'submitted'
@@ -268,3 +269,164 @@ def test_project_archive_filter_keeps_standalone_cards_and_account_scope(workspa
     assert len(all_cards) == 4
     other_cards = client.get(path, params={'include_archived': True}, headers=other_auth).raise_for_status().json()
     assert [card['id'] for card in other_cards] == [foreign['id']]
+
+
+def test_dual_line_version_model_and_inplace_transitions(workspace):
+    client, admin, teacher, group = workspace
+    _, alice = teacher('alice')
+    row = client.post(CARDS, headers=alice, json={'definition': DEFINITION}).raise_for_status().json()
+    snaps0 = client.get(f"{CARDS}/{row['id']}/snapshots", headers=alice).raise_for_status().json()
+    assert len(snaps0) == 1 and snaps0[0]['branch'] == 'draft'
+
+    # Push to release -> creates exactly 1 replacement merge commit labeled 待审查
+    sent = change(client, alice, row, 'submit')
+    snaps1 = client.get(f"{CARDS}/{row['id']}/snapshots", headers=alice).raise_for_status().json()
+    assert len(snaps1) == 2
+    rel1 = next(s for s in snaps1 if s['branch'] == 'release')
+    assert rel1['trigger'] == 'merge_release'
+    assert rel1['merged_from_id'] == snaps0[0]['id']
+    assert rel1['release_state']['review_status'] == 'pending_review'
+    assert rel1['release_state']['status_label'] == '待审查'
+
+    # Approve -> mutates release commit in place, zero new commits
+    locked = change(client, admin, sent, 'view', confirm_lock=True)
+    approved = change(client, admin, locked, 'approve')
+    snaps2 = client.get(f"{CARDS}/{row['id']}/snapshots", headers=alice).raise_for_status().json()
+    assert len(snaps2) == 2
+    rel2 = next(s for s in snaps2 if s['id'] == rel1['id'])
+    assert rel2['release_state']['review_status'] == 'approved'
+    assert rel2['release_state']['status_label'] == '审查通过'
+    assert rel2['release_state']['reviewed_at'] is not None
+
+    # Adopt & publish -> mutates teacher release commit in place, creates linked exam release commit
+    adopted = change(client, admin, approved, 'adopt', group_id=group, publish=True)
+    tpl_id = adopted['template']['id']
+    snaps3 = client.get(f"{CARDS}/{row['id']}/snapshots", headers=alice).raise_for_status().json()
+    assert len(snaps3) == 2
+    rel3 = next(s for s in snaps3 if s['id'] == rel1['id'])
+    assert rel3['release_state']['review_status'] == 'published'
+    assert rel3['release_state']['status_label'] == '已发布'
+    assert rel3['release_state']['adopted_template_id'] == tpl_id
+    assert rel3['release_state']['adopted_group_id'] == group
+    assert rel3['release_state']['revision'] == 1
+
+    exam_snaps0 = client.get(f'/api/v1/templates/{tpl_id}/snapshots', headers=admin).raise_for_status().json()
+    assert len(exam_snaps0) == 1
+    assert exam_snaps0[0]['branch'] == 'release'
+    assert exam_snaps0[0]['source_teacher_template_id'] == row['id']
+    assert exam_snaps0[0]['source_commit_id'] == rel1['id']
+    assert exam_snaps0[0]['export_count'] == 0
+
+    # Inline preview does not create a commit or increment export_count
+    preview_res = client.get(f'/api/v1/templates/{tpl_id}/pdf', params={'inline': True}, headers=admin)
+    assert preview_res.status_code == 200
+    assert int(preview_res.headers['X-OMP-Export-Count']) == 0
+    exam_snaps_preview = client.get(f'/api/v1/templates/{tpl_id}/snapshots', headers=admin).raise_for_status().json()
+    assert len(exam_snaps_preview) == 1 and exam_snaps_preview[0]['export_count'] == 0
+
+    # Formal PDF download increments export_count in place, zero new export_pdf commits
+    dl_res = client.get(f'/api/v1/templates/{tpl_id}/pdf', headers=admin)
+    assert dl_res.status_code == 200
+    assert 'attachment' in dl_res.headers['Content-Disposition']
+    assert int(dl_res.headers['X-OMP-Export-Count']) == 1
+    exam_snaps_dl = client.get(f'/api/v1/templates/{tpl_id}/snapshots', headers=admin).raise_for_status().json()
+    assert len(exam_snaps_dl) == 1
+    assert exam_snaps_dl[0]['export_count'] == 1
+    assert exam_snaps_dl[0]['release_state']['last_exported_by_name']
+
+    # Revise after publish -> exactly 1 fork commit on draft, no restore_backup
+    revised = change(client, alice, adopted['teacher_template'], 'revise')
+    snaps4 = client.get(f"{CARDS}/{row['id']}/snapshots", headers=alice).raise_for_status().json()
+    assert len(snaps4) == 3
+    fork_snap = snaps4[0]
+    assert fork_snap['branch'] == 'draft' and fork_snap['trigger'] == 'fork'
+    assert fork_snap['parent_id'] == rel1['id'] and fork_snap['forked_from_id'] == rel1['id']
+
+    # Edit draft & submit again -> replacement merge supersedes prior release commit
+    edited = change(client, alice, revised, name='技术二版')
+    change(client, alice, edited, 'submit')
+    snaps5 = client.get(f"{CARDS}/{row['id']}/snapshots", headers=alice).raise_for_status().json()
+    new_rel = next(s for s in snaps5 if s['branch'] == 'release' and s['is_branch_head'])
+    old_rel = next(s for s in snaps5 if s['id'] == rel1['id'])
+    assert new_rel['release_state']['review_status'] == 'pending_review'
+    assert new_rel['parent_id'] == rel1['id']
+    assert old_rel['release_state']['review_status'] == 'superseded'
+    assert old_rel['release_state']['status_label'] == '已替代'
+
+
+def test_options_archive_filter_and_teacher_self_publish_and_pdf_auth(workspace):
+    client, admin, teacher, empty_group = workspace
+    _, alice = teacher('alice')
+    _, outsider = teacher('outsider')
+
+    with db.connect() as connection:
+        archived_proj = db.put(connection, 'projects', {'name': '已归档考试', 'category': 'exam', 'exam_status_mode': 'archived'})
+        archived_sub = db.put(connection, 'subjects', {'name': '物理', 'project_id': archived_proj['id']})
+        archived_grp = db.put(connection, 'groups', {'name': '归档卷', 'subject_id': archived_sub['id']})
+
+        active_proj = db.put(connection, 'projects', {'name': '期末考试', 'category': 'exam'})
+        active_sub = db.put(connection, 'subjects', {'name': '化学', 'project_id': active_proj['id']})
+        frozen_grp = db.put(connection, 'groups', {'name': '冻结卷', 'subject_id': active_sub['id'], 'frozen': True})
+        scanned_grp = db.put(connection, 'groups', {'name': '已扫卷', 'subject_id': active_sub['id']})
+        connection.execute('INSERT INTO scanned_groups(group_id) VALUES(?)', (scanned_grp['id'],))
+
+    opts_default = client.get(CARDS + '/options', headers=alice).raise_for_status().json()
+    assert all(p['exam_status'] in ('in_progress', 'completed') for p in opts_default['projects'])
+    assert all(p['id'] != archived_proj['id'] for p in opts_default['projects'])
+    grp_map = {g['id']: g for g in opts_default['groups']}
+    assert grp_map[empty_group]['can_replace'] is True
+    assert grp_map[frozen_grp['id']]['frozen'] is True and grp_map[frozen_grp['id']]['can_replace'] is False
+    assert grp_map[scanned_grp['id']]['has_scans'] is True and grp_map[scanned_grp['id']]['can_replace'] is False
+
+    opts_all = client.get(CARDS + '/options', params={'include_archived': True}, headers=alice).raise_for_status().json()
+    assert any(p['id'] == archived_proj['id'] and p['exam_status'] == 'archived' for p in opts_all['projects'])
+    assert any(g['id'] == archived_grp['id'] and g['can_replace'] is False for g in opts_all['groups'])
+
+    # Confirmation and ownership checks
+    card = client.post(CARDS, headers=alice, json={'definition': DEFINITION, 'subject_name': '技术'}).raise_for_status().json()
+    assert client.post(f"{CARDS}/{card['id']}/publish-to-card", headers=alice, json={'group_id': empty_group}).status_code == 400
+    assert client.post(f"{CARDS}/{card['id']}/publish-to-card", headers=outsider, json={'group_id': empty_group, 'confirmed': True}).status_code == 403
+
+    # Block archived, frozen, and scanned targets with 409
+    for blocked_gid in (archived_grp['id'], frozen_grp['id'], scanned_grp['id']):
+        res = client.post(f"{CARDS}/{card['id']}/publish-to-card", headers=alice, json={'group_id': blocked_gid, 'confirmed': True})
+        assert res.status_code == 409, res.text
+
+    # Invalid card returns 422 with structured issues list and leaves no orphan project
+    invalid_card = client.post(CARDS, headers=alice, json={'name': '空卡'}).raise_for_status().json()
+    bad_res = client.post(f"{CARDS}/{invalid_card['id']}/publish-to-card", headers=alice, json={
+        'project_name': '不应该创建的考试', 'subject_name': '数学', 'grade_name': '高一', 'group_name': '一卷', 'confirmed': True,
+    })
+    assert bad_res.status_code == 422
+    assert isinstance(bad_res.json().get('issues'), list) and bad_res.json()['issues']
+    with db.connect() as connection:
+        assert not any(p.get('name') == '不应该创建的考试' for p in db.objects(connection, 'projects'))
+
+    # Publish to existing empty group -> revision 1
+    pub1 = client.post(f"{CARDS}/{card['id']}/publish-to-card", headers=alice, json={
+        'group_id': empty_group, 'confirmed': True,
+    }).raise_for_status().json()
+    assert pub1['revision'] == 1 and pub1['pdf_url'] == f"/templates/{pub1['template_id']}/pdf"
+
+    # Authorized teacher downloads official published PDF; outsider gets 403
+    pdf_alice = client.get('/api/v1' + pub1['pdf_url'], headers=alice)
+    assert pdf_alice.status_code == 200 and 'attachment' in pdf_alice.headers['Content-Disposition']
+    assert int(pdf_alice.headers['X-OMP-Export-Count']) == 1
+    assert client.get('/api/v1' + pub1['pdf_url'], headers=outsider).status_code == 403
+
+    # Revise and replace unscanned old published version -> revision 2
+    rev = change(client, alice, pub1['teacher_template'], 'revise')
+    rev = change(client, alice, rev, name='技术修订版')
+    pub2 = client.post(f"{CARDS}/{rev['id']}/publish-to-card", headers=alice, json={
+        'group_id': empty_group, 'confirmed': True,
+    }).raise_for_status().json()
+    assert pub2['revision'] == 2
+    with db.connect() as connection:
+        assert db.get(connection, pub1['template_id'], 'templates')['status'] == 'superseded'
+
+    # Publish to brand-new project/subject/grade/group
+    rev2 = change(client, alice, pub2['teacher_template'], 'revise')
+    pub3 = client.post(f"{CARDS}/{rev2['id']}/publish-to-card", headers=alice, json={
+        'project_name': '月考新建', 'subject_name': '信息', 'grade_name': '高三', 'group_name': 'A卷', 'confirmed': True,
+    }).raise_for_status().json()
+    assert pub3['project_id'] and pub3['group_id'] and pub3['revision'] == 1

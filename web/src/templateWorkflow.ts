@@ -296,3 +296,124 @@ export function compatibleTrialBlockers(template: Template, refs: Record<number,
 
 	return blockers;
 }
+
+export type VersionBranch = 'draft' | 'release';
+
+export type ReleaseReviewStatus = 'pending_review' | 'approved' | 'rejected' | 'published' | 'superseded';
+
+export type ReleaseExportEntry = {
+	at?: number;
+	by?: string;
+	by_name?: string;
+	status_label?: string;
+	inline?: boolean;
+};
+
+export type ReleaseStateSummary = {
+	review_status?: ReleaseReviewStatus | string | null;
+	status_label?: string;
+	reviewed_at?: number | null;
+	reviewed_by?: string | null;
+	reviewed_by_name?: string;
+	review_note?: string;
+	published_at?: number | null;
+	published_by?: string | null;
+	published_by_name?: string;
+	revision?: number | null;
+	export_count?: number;
+	last_exported_at?: number | null;
+	last_exported_by?: string | null;
+	last_exported_by_name?: string;
+	export_history?: ReleaseExportEntry[];
+	adopted_template_id?: string | null;
+	adopted_group_id?: string | null;
+	adopted_project_id?: string | null;
+	adopted_project_name?: string;
+	adopted_group_name?: string;
+	source_teacher_template_id?: string | null;
+	source_commit_id?: string | null;
+	superseded_by?: string | null;
+	superseded_at?: number | null;
+};
+
+const RELEASE_TRIGGERS = new Set(['submit', 'approve', 'adopt', 'publish', 'merge_release']);
+
+export const VERSION_BRANCH_META: Record<VersionBranch, {label: string; color: string; shortLabel: string}> = {
+	draft: {label: '草稿分支', color: '#1677ff', shortLabel: '草稿'},
+	release: {label: '发布分支', color: '#10b981', shortLabel: '发布'},
+};
+
+export const RELEASE_STATUS_META: Record<string, {label: string; color: string}> = {
+	pending_review: {label: '待审查', color: 'processing'},
+	approved: {label: '审查通过', color: 'cyan'},
+	rejected: {label: '已退回', color: 'error'},
+	published: {label: '已发布', color: 'green'},
+	superseded: {label: '已替代', color: 'default'},
+};
+
+export function normalizeSnapshotBranch(branch?: string | null, trigger?: string | null): VersionBranch {
+	const clean = String(branch || '').trim();
+	if (clean === 'release' || clean === 'draft') {
+		return clean;
+	}
+
+	if (RELEASE_TRIGGERS.has(String(trigger || '').trim())) {
+		return 'release';
+	}
+
+	return 'draft';
+}
+
+export function formatReleaseBadge(item: {
+	branch?: string | null;
+	trigger?: string | null;
+	review_status?: string | null;
+	status_label?: string | null;
+	revision?: number | null;
+	release_state?: ReleaseStateSummary | null;
+}): {
+	isRelease: boolean;
+	statusLabel: string;
+	statusColor: string;
+	revisionLabel: string;
+	exportCount: number;
+} {
+	const branch = normalizeSnapshotBranch(item.branch, item.trigger);
+	const state = item.release_state || null;
+	const rawStatus = String(item.review_status || state?.review_status || '').trim();
+	const meta = RELEASE_STATUS_META[rawStatus];
+	const statusLabel = String(item.status_label || state?.status_label || meta?.label || '').trim();
+	const statusColor = meta?.color || (branch === 'release' ? 'green' : 'default');
+	const rev = item.revision ?? state?.revision;
+	const revisionLabel = typeof rev === 'number' && rev > 0 ? `R${rev}` : '';
+	const exportCount = Number(state?.export_count ?? 0) || 0;
+	return {
+		isRelease: branch === 'release',
+		statusLabel,
+		statusColor,
+		revisionLabel,
+		exportCount,
+	};
+}
+
+export function isProjectArchived(project?: {exam_status?: unknown; exam_status_mode?: unknown} | Record<string, any> | null): boolean {
+	return project?.exam_status === 'archived' || project?.exam_status_mode === 'archived';
+}
+
+export function canExportTeacherPrintPdf(params: {
+	status?: string;
+	canEdit?: boolean;
+	canSelfPublish?: boolean;
+	management?: boolean;
+	externalSheet?: {mode?: string} | null;
+}): boolean {
+	if (params.status === 'superseded') {
+		return false;
+	}
+
+	if (params.externalSheet && params.externalSheet.mode !== 'blank') {
+		return false;
+	}
+
+	return Boolean(params.management || params.canEdit || params.canSelfPublish);
+}

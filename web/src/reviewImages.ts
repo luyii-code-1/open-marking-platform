@@ -3,6 +3,77 @@ import {request, requestBlob} from './api';
 export type ReviewSheet = {pages: {blob: Blob; width: number; height: number; key: string}[]; regions: {page: number; rect: number[] | null; masks?: number[][]}[]};
 type Source = {key: string; sha256?: string; direct_url?: string; proxy_url: string; width?: number; height?: number};
 export type ImageManifest = {pages: Source[]; regions: ReviewSheet['regions']};
+
+type CachedPrefetchSheet = {
+	sheet: ReviewSheet;
+	expiresAt: number;
+};
+
+const PREFETCH_SHEET_CACHE = new Map<string, CachedPrefetchSheet>();
+const MAX_PREFETCH_CACHE = 12;
+
+function sheetCacheKey(templateId: string, questionId: string, submissionId: string): string {
+	return `${templateId}:${questionId}:${submissionId}`;
+}
+
+export function getCachedPrefetchSheet(templateId: string, questionId: string, submissionId: string): ReviewSheet | null {
+	const key = sheetCacheKey(templateId, questionId, submissionId);
+	const entry = PREFETCH_SHEET_CACHE.get(key);
+	if (!entry) {
+		return null;
+	}
+
+	if (entry.expiresAt <= Date.now()) {
+		PREFETCH_SHEET_CACHE.delete(key);
+		return null;
+	}
+
+	return entry.sheet;
+}
+
+export function clearCachedPrefetchSheet(templateId?: string, questionId?: string, submissionId?: string) {
+	if (!templateId) {
+		PREFETCH_SHEET_CACHE.clear();
+		return;
+	}
+
+	if (questionId && submissionId) {
+		PREFETCH_SHEET_CACHE.delete(sheetCacheKey(templateId, questionId, submissionId));
+		return;
+	}
+
+	const prefix = questionId ? `${templateId}:${questionId}:` : `${templateId}:`;
+	for (const key of PREFETCH_SHEET_CACHE.keys()) {
+		if (key.startsWith(prefix)) {
+			PREFETCH_SHEET_CACHE.delete(key);
+		}
+	}
+}
+
+export async function loadPrefetchSheet(
+	templateId: string,
+	questionId: string,
+	submissionId: string,
+	manifestPath: string,
+	expiresAtMs?: number,
+): Promise<ReviewSheet> {
+	const normalized = manifestPath.replace(/^\/api\/v1/, '');
+	const manifest = await request<ImageManifest>(normalized, {timeoutMs: 15000});
+	const sheet = await downloadReviewSheet(manifest);
+	if (PREFETCH_SHEET_CACHE.size >= MAX_PREFETCH_CACHE) {
+		const oldestKey = PREFETCH_SHEET_CACHE.keys().next().value;
+		if (oldestKey) {
+			PREFETCH_SHEET_CACHE.delete(oldestKey);
+		}
+	}
+
+	PREFETCH_SHEET_CACHE.set(sheetCacheKey(templateId, questionId, submissionId), {
+		sheet,
+		expiresAt: expiresAtMs ?? (Date.now() + 300_000),
+	});
+	return sheet;
+}
+
 export async function validatePage(blob: Blob, source: Source) {
 	if (source.sha256) {
 		const digest = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());

@@ -636,6 +636,20 @@ def pdf(template, only_page=None, *, strict=True, warnings=None, export_stamp=No
             try:background=materialize('assets/'+background_id+'.png')
             except FileNotFoundError:raise ValueError('题卡底图不存在')
             c.drawImage(str(background),0,0,width=w*mm,height=h*mm)
+            from scan_core.omr_v4 import draw_simple_5pt_marks, draw_v4_omr_marks, resolve_fiducial_mode
+            ext_fid_mode = resolve_fiducial_mode(template)
+            if ext_fid_mode == 'simple_5pt':
+                draw_simple_5pt_marks(c, template, page)
+                if stamp_text:
+                    _draw_export_stamp(c, w, stamp_text, v4=False)
+            elif ext_fid_mode == 'v4':
+                draw_v4_omr_marks(c, template, page)
+                for index, gray in enumerate((255, 192, 128, 64, 0)):
+                    c.setFillGray(gray / 255)
+                    c.rect((w - 44 + index * 5) * mm, 4.6 * mm, 4 * mm, 1.5 * mm, fill=1, stroke=0)
+                c.setFillGray(0)
+                if stamp_text:
+                    _draw_export_stamp(c, w, stamp_text, v4=True)
             c.showPage()
             continue
         if background_id:
@@ -688,8 +702,11 @@ def pdf(template, only_page=None, *, strict=True, warnings=None, export_stamp=No
                 left=12+panel*(pw+8)
                 if panel and not template.get('column_frame'):
                     c.setDash(1,3);c.setStrokeGray(.65);c.line((left-4)*mm,8*mm,(left-4)*mm,(h-15)*mm);c.setDash();c.setStrokeGray(0)
-        from scan_core.omr_v4 import draw_v4_omr_marks, is_v4
-        if is_v4(template):
+        from scan_core.omr_v4 import draw_simple_5pt_marks, draw_v4_omr_marks, is_v4, resolve_fiducial_mode
+        native_fid_mode = resolve_fiducial_mode(template)
+        if native_fid_mode == 'simple_5pt':
+            draw_simple_5pt_marks(c, template, page)
+        elif is_v4(template):
             draw_v4_omr_marks(c, template, page)
         else:
             for x,y in ((7,7),(w-7,7),(7,h-7),(w-7,h-7)):
@@ -898,12 +915,13 @@ def pdf(template, only_page=None, *, strict=True, warnings=None, export_stamp=No
                         if has_first_image and isinstance(r_img_box,dict) and all(isinstance(r_img_box.get(k),(int,float)) for k in ('x','y','width','height'))
                         else None
                     )
-                    image_height = 0 if (not has_first_image or custom_img_box) else min(max(0.0,rh-header_top-2.5-note_extra),r_img_h)
+                    line_pad = 1.2 if style == 'line' else 2.5
+                    image_height = 0 if (not has_first_image or custom_img_box) else min(max(0.0,rh-header_top-line_pad-note_extra),r_img_h)
                     area_top=y+header_top+note_extra+rich_top_pad+text_height
-                    body_bottom=y+rh-1.5-(image_height if not use_line_fill else 0)
+                    body_bottom=y+rh-(1.2 if style=='line' else 1.5)-(image_height if not use_line_fill else 0)
+                    raw_lsp = rcfg['line_spacing'] if rcfg is not None else question.get('line_spacing', 8.5)
+                    spacing = max(5.0, min(20.0, float(raw_lsp))) if isinstance(raw_lsp, (int, float)) and math.isfinite(raw_lsp) else 8.5
                     if style=='line' and use_line_fill:
-                        raw_lsp = rcfg['line_spacing'] if rcfg is not None else question.get('line_spacing', 8.5)
-                        spacing = max(5.0, min(20.0, float(raw_lsp))) if isinstance(raw_lsp, (int, float)) and math.isfinite(raw_lsp) else 8.5
                         fill_top = y + header_top + note_extra
                         fill_bottom = y + rh - 1.2
                         c.setLineWidth(0.5)
@@ -914,11 +932,11 @@ def pdf(template, only_page=None, *, strict=True, warnings=None, export_stamp=No
                         c.setLineWidth(1)
                     elif style=='line' and area_top<body_bottom:
                         region_lines=rcfg['lines'] if rcfg is not None else region.get('lines')
-                        lines=int(region_lines if region_lines is not None else question.get('lines',max(1,int((body_bottom-area_top)/8.5))))
+                        lines=int(region_lines if region_lines is not None else question.get('lines',max(1,int((body_bottom-area_top)/spacing))))
                         if strict and not 0<=lines<=100:raise ValueError('横线行数应为0至100')
                         lines=max(0,min(100,lines))
                         if lines > 0:
-                            step=(body_bottom-area_top)/lines
+                            step = spacing if area_top + lines * spacing <= body_bottom + 0.05 else (body_bottom - area_top) / lines
                             c.setLineWidth(0.5)
                             for idx in range(1,lines+1):
                                 ly=area_top+step*idx
@@ -1088,7 +1106,7 @@ def pdf(template, only_page=None, *, strict=True, warnings=None, export_stamp=No
                         _draw_preview_fallback(c, h, note['x'], note['y'], note['width'], note['height'], '版面文字预览异常')
             c.restoreState()
         if stamp_text:
-            _draw_export_stamp(c, w, stamp_text, v4=is_v4(template))
+            _draw_export_stamp(c, w, stamp_text, v4=(native_fid_mode == 'v4' and is_v4(template)))
         c.showPage()
     c.save()
     return output.getvalue()

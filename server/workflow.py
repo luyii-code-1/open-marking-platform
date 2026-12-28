@@ -133,7 +133,7 @@ def overview(db,group,current):
         return state
     # Count scores against the version actually used by each submitted sheet.
     from .merged_questions import label
-    from .review_pools import result_columns_for_template
+    from .review_pools import pool_effective_config, result_columns_for_template
     templates={}
     cols_by_tid={}
     by_student={r['student_id']:r for r in rows}
@@ -143,7 +143,7 @@ def overview(db,group,current):
         tid=submission['template_id']
         if tid not in templates:
             templates[tid]=require(db,tid,'templates')
-            cols_by_tid[tid]=result_columns_for_template(templates[tid],find(db,'assignments',template_id=tid))
+            cols_by_tid[tid]=result_columns_for_template(templates[tid],find(db,'assignments',template_id=tid),db=db)
         scores=by_student.get(submission['student_id'],{}).get('scores',{})
         for col in cols_by_tid[tid]:
             is_subj = col['kind'] == 'pool' or col['question']['type'] == 'subjective'
@@ -181,18 +181,16 @@ def overview(db,group,current):
         tid=submission['template_id']
         cols=cols_by_tid.get(tid) or []
         scores=by_student.get(submission['student_id'],{}).get('scores',{})
+        tpl_obj=templates.get(tid) or {}
         for col in cols:
             arb_key=(submission['id'], col['anchor_id'])
             if arb_key in seen_arb:
                 continue
-            if col['kind'] == 'pool':
-                a = col.get('assignment') or {}
-                if a.get('review_mode') == 'double' and task_counts.get((submission['id'], col['anchor_id']), 0) == 2 and scores.get(col['label']) is None:
-                    seen_arb.add(arb_key)
-                    arbitration += 1
-            elif col['kind'] == 'split_question':
-                a = col.get('assignment') or {}
-                if a.get('review_mode') == 'double' and task_counts.get((submission['id'], col['anchor_id']), 0) == 2 and scores.get(col['label']) is None:
+            if col['kind'] in ('pool', 'split_question'):
+                a = col.get('assignment')
+                cfg = pool_effective_config(tpl_obj, a, db=db) if a else None
+                rmode = (cfg or col.get('question') or {}).get('review_mode', 'single')
+                if rmode == 'double' and task_counts.get((submission['id'], col['anchor_id']), 0) == 2 and scores.get(col['label']) is None:
                     seen_arb.add(arb_key)
                     arbitration += 1
             elif col['question']['type'] == 'subjective' and col['question'].get('review_mode') == 'double' and task_counts.get((submission['id'], col['anchor_id']), 0) == 2 and scores.get(col['label']) is None:
@@ -266,7 +264,7 @@ def _batched_objects_by_field(db, kind: str, json_path: str, values: list[str]) 
 
 def compute_project_status_overview(db, identifier: str) -> dict:
     from .room_tags import exception_source
-    from .review_pools import result_columns_for_template
+    from .review_pools import pool_effective_config, result_columns_for_template
 
     project = require(db, identifier, 'projects')
     is_statistics = project.get('category') == 'statistics'
@@ -455,7 +453,7 @@ def compute_project_status_overview(db, identifier: str) -> dict:
     def _subjective_anchors(tid: str) -> list[str]:
         if tid not in subj_anchors_cache:
             tpl = tpl_by_id.get(tid) or {}
-            cols = result_columns_for_template(tpl, assignments_by_tid.get(tid, []))
+            cols = result_columns_for_template(tpl, assignments_by_tid.get(tid, []), db=db)
             anchors: list[str] = []
             seen_a: set[str] = set()
             for col in cols:

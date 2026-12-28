@@ -73,9 +73,11 @@ def _build_objective_review(
         if target_submission:
             submissions = [target_submission]
             pages_by_id = {}
-            student = get(db, target_submission.get('student_id'), 'students')
+            target_sid = target_submission.get('student_id')
+            student = get(db, target_sid, 'students') if target_sid else None
             student_snapshot = target_submission.get('student_snapshot') or student or {}
-            classroom = get(db, student_snapshot.get('class_id'), 'classes')
+            cls_id_snap = student_snapshot.get('class_id')
+            classroom = get(db, cls_id_snap, 'classes') if cls_id_snap else None
             classes_map = {classroom['id']: classroom} if classroom else {}
             live_students = {student['id']: student} if student else {}
         else:
@@ -140,9 +142,10 @@ def _build_objective_review(
         term = q.strip().casefold()
 
         for sub in submissions:
-            student_raw = sub.get('student_snapshot') or live_students.get(sub.get('student_id'), {})
-            live_student = live_students.get(sub.get('student_id'), student_raw)
-            if live and student_raw.get('id'):
+            sub_sid = sub.get('student_id') or ''
+            student_raw = sub.get('student_snapshot') or (live_students.get(sub_sid) if sub_sid else None) or {}
+            live_student = (live_students.get(sub_sid) if sub_sid else None) or student_raw
+            if live and sub_sid and student_raw.get('id'):
                 sv = student_view(db, student_raw)
                 cls_id = sv.get('class_id') or student_raw.get('class_id') or ''
                 cls_name = sv.get('class_name') or ''
@@ -151,7 +154,7 @@ def _build_objective_review(
                 cand_no = sv.get('candidate_number') or sub.get('candidate_number', '')
             else:
                 cls_id = student_raw.get('class_id') or ''
-                cls_obj = classes_map.get(cls_id, {})
+                cls_obj = classes_map.get(cls_id, {}) if cls_id else {}
                 cls_name = student_raw.get('class_name') or cls_obj.get('name', cls_id)
                 grade_name = student_raw.get('grade') or cls_obj.get('grade') or ''
                 cls_tags = list(cls_obj.get('tags') or [])
@@ -265,7 +268,7 @@ def _build_objective_review(
                 'class_name': cls_name,
                 'grade': grade_name,
                 'school_tags': s_tags,
-                'status': 'absent' if is_absent else 'ready',
+                'status': 'identity_review' if (sub.get('status') == 'identity_review' or sub.get('identity_review') or not sub.get('student_id')) else ('absent' if is_absent else 'ready'),
                 'page_count': len(sub_pages),
                 'page_ids': page_ids,
                 'page_statuses': page_statuses,
@@ -551,6 +554,7 @@ def _submission_sheet_rows(db, submission_id):
             'page_num': page_num,
             'recognition_osd': page.get('recognition_osd'),
             'selections': page.get('selections') or {},
+            'absent_mark': bool(page.get('absent_mark')),
             'candidate_number': submission.get('candidate_number') or page.get('candidate_number') or '',
         })
     if not rows:
@@ -586,6 +590,7 @@ def submission_sheet_images(submission_id: str, current=Depends(grade_admin)):
         page_item['page_num'] = row['page_num']
         page_item['recognition_osd'] = row.get('recognition_osd')
         page_item['selections'] = row.get('selections') or {}
+        page_item['absent_mark'] = bool(row.get('absent_mark'))
         page_item['candidate_number'] = row.get('candidate_number') or ''
     data['objective_boxes'] = objective_boxes
     data['osd_geometry'] = osd_geometry

@@ -314,6 +314,8 @@ export function PaperWorkbench({
 
 	const [projectId, setProjectId] = useState(initialProjectId);
 	const [groupId, setGroupId] = useState(initialGroupId);
+	const [showArchived, setShowArchived] = useState(false);
+	const [forcedArchivedProjectId, setForcedArchivedProjectId] = useState('');
 	const [view, setView] = useState<WorkbenchView>(initialView);
 	const [searchText, setSearchText] = useState('');
 	const [debouncedQuery, setDebouncedQuery] = useState('');
@@ -385,47 +387,106 @@ export function PaperWorkbench({
 	}, [searchText]);
 
 	const loadQueue = useCallback(
-		async (preferKey?: string) => {
+		async (preferKey?: string, includeArchivedOverride?: boolean) => {
 			setQueueLoading(true);
 			setQueueError('');
 			try {
-				const params = new URLSearchParams({view});
-				if (projectId) {
-					params.set('project_id', projectId);
-				}
-
-				if (groupId) {
-					params.set('group_id', groupId);
-				}
-
-				if (debouncedQuery) {
-					params.set('q', debouncedQuery);
-				}
-
-				if (!deepLinkConsumed.current) {
-					if (initialPageId) {
-						params.set('focus_page_id', initialPageId);
+				const wantArchived = includeArchivedOverride ?? (showArchived || Boolean(forcedArchivedProjectId && (!projectId || projectId === forcedArchivedProjectId)));
+				const buildParams = (includeArch: boolean) => {
+					const params = new URLSearchParams({
+						view,
+						include_archived: String(includeArch),
+					});
+					if (projectId) {
+						params.set('project_id', projectId);
 					}
 
-					if (initialExceptionId) {
-						params.set('focus_exception_id', initialExceptionId);
+					if (groupId) {
+						params.set('group_id', groupId);
 					}
 
-					if (initialSubmissionId) {
-						params.set('focus_submission_id', initialSubmissionId);
+					if (debouncedQuery) {
+						params.set('q', debouncedQuery);
 					}
 
-					if (initialBatchId) {
-						params.set('focus_batch_id', initialBatchId);
+					if (!deepLinkConsumed.current) {
+						if (initialPageId) {
+							params.set('focus_page_id', initialPageId);
+						}
+
+						if (initialExceptionId) {
+							params.set('focus_exception_id', initialExceptionId);
+						}
+
+						if (initialSubmissionId) {
+							params.set('focus_submission_id', initialSubmissionId);
+						}
+
+						if (initialBatchId) {
+							params.set('focus_batch_id', initialBatchId);
+						}
+					}
+
+					return params;
+				};
+
+				let res = await request<Row>(`/paper-workbench/items?${buildParams(wantArchived)}`, {timeoutMs: 20000});
+				let rawProjects: Row[] = Array.isArray(res.projects) ? res.projects : [];
+				let rawGroups: Row[] = Array.isArray(res.groups) ? res.groups : [];
+				let rawItems: Row[] = Array.isArray(res.items) ? res.items : [];
+				let autoAllowedProjectId = forcedArchivedProjectId;
+
+				const hasDeepLinkTarget = !deepLinkConsumed.current && Boolean(initialProjectId || initialGroupId || initialPageId || initialExceptionId || initialSubmissionId || initialBatchId);
+				if (hasDeepLinkTarget && !wantArchived) {
+					const missingProject = Boolean(initialProjectId && !rawProjects.some(p => String(p.id) === initialProjectId));
+					const missingGroup = Boolean(initialGroupId && !rawGroups.some(g => String(g.id) === initialGroupId));
+					const missingFocus = Boolean((initialPageId || initialExceptionId || initialSubmissionId || initialBatchId) && !res.focused_key);
+					if (missingProject || missingGroup || missingFocus) {
+						const fallbackRes = await request<Row>(`/paper-workbench/items?${buildParams(true)}`, {timeoutMs: 20000});
+						const fallbackProjects: Row[] = Array.isArray(fallbackRes.projects) ? fallbackRes.projects : [];
+						const fallbackGroups: Row[] = Array.isArray(fallbackRes.groups) ? fallbackRes.groups : [];
+						const matchedArchivedProj = fallbackProjects.find(p =>
+							String(p.id) === (initialProjectId || String(fallbackRes.selected_project_id || '')),
+						);
+						if (matchedArchivedProj || fallbackRes.focused_key) {
+							res = fallbackRes;
+							rawProjects = fallbackProjects;
+							rawGroups = fallbackGroups;
+							rawItems = Array.isArray(fallbackRes.items) ? fallbackRes.items : [];
+							if (matchedArchivedProj && matchedArchivedProj.exam_status === 'archived') {
+								autoAllowedProjectId = String(matchedArchivedProj.id);
+								setForcedArchivedProjectId(autoAllowedProjectId);
+							}
+						}
 					}
 				}
 
-				const res = await request<Row>(`/paper-workbench/items?${params}`, {timeoutMs: 20000});
-				setProjects(Array.isArray(res.projects) ? res.projects : []);
-				setGroups(Array.isArray(res.groups) ? res.groups : []);
-				const nextItems: Row[] = Array.isArray(res.items) ? res.items : [];
+				const archivedProjectIds = new Set(
+					rawProjects
+						.filter(p => p.exam_status === 'archived')
+						.map(p => String(p.id)),
+				);
+				if (!showArchived && !autoAllowedProjectId && initialProjectId && archivedProjectIds.has(initialProjectId)) {
+					autoAllowedProjectId = initialProjectId;
+					setForcedArchivedProjectId(autoAllowedProjectId);
+				}
+
+				const keepArchivedId = showArchived ? '' : autoAllowedProjectId;
+				const nextProjects = showArchived
+					? rawProjects
+					: rawProjects.filter(p => !archivedProjectIds.has(String(p.id)) || String(p.id) === keepArchivedId);
+				const nextGroups = showArchived
+					? rawGroups
+					: rawGroups.filter(g => !archivedProjectIds.has(String(g.project_id)) || String(g.project_id) === keepArchivedId);
+				const nextItems = showArchived
+					? rawItems
+					: rawItems.filter(it => !archivedProjectIds.has(String(it.project_id)) || String(it.project_id) === keepArchivedId);
+				const archivedFiltered = nextItems.length !== rawItems.length;
+
+				setProjects(nextProjects);
+				setGroups(nextGroups);
 				setItems(nextItems);
-				setTotalItems(typeof res.total === 'number' ? res.total : nextItems.length);
+				setTotalItems(archivedFiltered ? nextItems.length : (typeof res.total === 'number' ? res.total : nextItems.length));
 
 				if (!deepLinkConsumed.current) {
 					deepLinkConsumed.current = true;
@@ -458,12 +519,12 @@ export function PaperWorkbench({
 				setQueueLoading(false);
 			}
 		},
-		[view, projectId, groupId, debouncedQuery, initialPageId, initialExceptionId, initialSubmissionId, initialBatchId, activeKey],
+		[view, projectId, groupId, debouncedQuery, showArchived, forcedArchivedProjectId, initialProjectId, initialGroupId, initialPageId, initialExceptionId, initialSubmissionId, initialBatchId, activeKey],
 	);
 
 	useEffect(() => {
 		void loadQueue();
-	}, [view, projectId, groupId, debouncedQuery]);
+	}, [view, projectId, groupId, debouncedQuery, showArchived]);
 
 	useEffect(() => {
 		onSyncUrl?.({
@@ -995,13 +1056,34 @@ export function PaperWorkbench({
 						placeholder='全部考试项目'
 						style={{width: 200}}
 						value={projectId || undefined}
-						options={projects.map(p => ({value: p.id, label: p.name}))}
+						options={projects.map(p => ({
+							value: p.id,
+							label: p.exam_status === 'archived' ? `${p.name}（已归档）` : p.name,
+						}))}
 						onChange={val => {
 							setProjectId(val || '');
 							setGroupId('');
 							setSelectedKeys([]);
 						}}
 					/>
+					<Checkbox
+						checked={showArchived}
+						onChange={e => {
+							const next = e.target.checked;
+							setShowArchived(next);
+							if (!next) {
+								const selectedProj = projects.find(p => String(p.id) === projectId);
+								if (selectedProj?.exam_status === 'archived' && projectId !== forcedArchivedProjectId) {
+									setProjectId('');
+									setGroupId('');
+								}
+							}
+
+							setSelectedKeys([]);
+						}}
+					>
+						显示已归档
+					</Checkbox>
 					<Select
 						allowClear
 						showSearch
@@ -1327,6 +1409,7 @@ export function PaperWorkbench({
 																side={currentPage.side}
 																candidateNumber={sheet.candidate_number || currentPage.candidate_number}
 																selections={currentPage.effective_selections || currentPage.raw_selections}
+																absentMark={sheet.context?.attendance ? absent : (currentPage.absent_mark ?? sheet.absent_mark ?? null)}
 															/>
 														}
 													/>
@@ -1335,9 +1418,24 @@ export function PaperWorkbench({
 													<ZoomPanCanvas
 														key={`occ:${occupyingPage.id}`}
 														imageUrl={occupyingPage.image_url}
-														badge={`占用考号的已入库卷 · 现登记在「${activeOccupying?.student_name}（${activeOccupying?.candidate_number}）」名下 — 请核对卷头真实姓名`}
+														badge={`占用考号的已入库卷 · 现登记在「${activeOccupying?.student_name || '未绑定'}（${activeOccupying?.candidate_number || '无考号'}）」名下 — 请核对卷头真实姓名`}
 														zoom={zoom}
 														onZoomChange={updateZoom}
+														osdOverlay={
+															<OsdOverlay
+																enabled={osdEnabled}
+																geometry={
+																	(occupyingPage as {osd_geometry?: OsdGeometry}).osd_geometry
+																	|| (activeOccupying as {osd_geometry?: OsdGeometry})?.osd_geometry
+																	|| (sheet as {osd_geometry?: OsdGeometry}).osd_geometry
+																}
+																osd={(occupyingPage as {recognition_osd?: RecognitionOsd | null}).recognition_osd}
+																side={occupyingPage.side}
+																candidateNumber={activeOccupying?.candidate_number || occupyingPage.candidate_number}
+																selections={occupyingPage.effective_selections || occupyingPage.raw_selections || occupyingPage.selections}
+																absentMark={occupyingPage.absent_mark ?? (activeOccupying?.status === 'absent' ? true : null)}
+															/>
+														}
 													/>
 												)}
 											</div>
@@ -1435,6 +1533,12 @@ export function PaperWorkbench({
 												<Space size={6}>
 													<IdcardOutlined />
 													<span>考生身份核对与易名纠错</span>
+													{sheet.kind === 'submission' && !sheet.bound_student?.id && (
+														<Tag color='red' style={{marginInlineEnd: 0}}>未绑定学生</Tag>
+													)}
+													{sheet.bound_student?.id && sheet.bound_student.in_roster === false && (
+														<Tag color='warning' style={{marginInlineEnd: 0}}>未在参考名单</Tag>
+													)}
 												</Space>
 											}
 										>
@@ -1505,7 +1609,18 @@ export function PaperWorkbench({
 													{sheet.kind === 'submission' && candidate !== sheet.candidate_number
 														&& candCheck?.status === 'available' && <Alert type='info' showIcon style={{marginTop: 8}}
 														message={`整份题卡将转给 ${candCheck.student?.name || candidate}`}
-														description='原考生释放这份题卡的扫描占位，保留应考名单；本科目没有其他答卷时恢复未扫描，原卷和评分随题卡保留。' />}
+														description={sheet.bound_student?.id
+															? '原考生释放这份题卡的扫描占位，保留应考名单；本科目没有其他答卷时恢复未扫描，原卷和评分随题卡保留。'
+															: '本卷尚未匹配到学生档案，保存后将绑定至该考生，并保留原卷图像与已有评分。'} />}
+													{sheet.kind === 'submission' && !sheet.bound_student?.id && (!Array.isArray(sheet.diagnostics) || sheet.diagnostics.length === 0) && (
+														<Alert
+															type='warning'
+															showIcon
+															style={{marginTop: 8}}
+															message='当前答卷未匹配到学生档案'
+															description='请对照原卷手写姓名与准考证号，在上方输入或从下方考生列表点选正确考生后保存绑定。'
+														/>
+													)}
 												</div>
 
 												{/* Mis-registration / Occupied Candidate Dedicated Panel */}

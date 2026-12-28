@@ -66,7 +66,8 @@ internal sealed record NormalUploadPlan(
     int RemainingPendingSheets,
     int ConfirmedSheets,
     IReadOnlyList<NormalUploadUnit> Units,
-    IReadOnlyList<NormalUploadSkippedItem> Skipped
+    IReadOnlyList<NormalUploadSkippedItem> Skipped,
+    int AnomalySheets = 0
 );
 
 internal sealed record SubjectCandidateIndex(
@@ -210,6 +211,116 @@ internal static class OnlineWorkspace
             message.Contains("已扫描此准考证号", StringComparison.Ordinal) ||
             message.Contains("重复考号", StringComparison.Ordinal) ||
             message.Contains("已有相同准考证号", StringComparison.Ordinal));
+
+    internal static (string[] Reasons, bool CandidateIssue, bool UnmatchedCandidate, string CandidateStatus) ReadAnomalyMeta(
+        JsonElement primary, JsonElement fallback = default)
+    {
+        var reasons = new List<string>();
+        bool candidateIssue = false;
+        bool unmatched = false;
+        string status = "";
+
+        void Merge(JsonElement el)
+        {
+            if (el.ValueKind != JsonValueKind.Object) return;
+            if (el.TryGetProperty("anomaly_reasons", out var arr) && arr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in arr.EnumerateArray())
+                {
+                    var text = item.ValueKind == JsonValueKind.String ? item.GetString() : item.ToString();
+                    if (!string.IsNullOrWhiteSpace(text) && !reasons.Contains(text)) reasons.Add(text);
+                }
+            }
+            if (el.TryGetProperty("scanner_anomalies", out var sArr) && sArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in sArr.EnumerateArray())
+                {
+                    var text = item.ValueKind == JsonValueKind.String ? item.GetString() : item.ToString();
+                    if (!string.IsNullOrWhiteSpace(text) && !reasons.Contains(text)) reasons.Add(text);
+                }
+            }
+            if (el.TryGetProperty("identity_review", out var ir) && ir.ValueKind == JsonValueKind.Object
+                && ir.TryGetProperty("reasons", out var irArr) && irArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in irArr.EnumerateArray())
+                {
+                    var text = item.ValueKind == JsonValueKind.String ? item.GetString() : item.ToString();
+                    if (!string.IsNullOrWhiteSpace(text) && !reasons.Contains(text)) reasons.Add(text);
+                }
+            }
+            if (el.TryGetProperty("scanner_issue", out var si) && si.ValueKind == JsonValueKind.String)
+            {
+                var s = si.GetString();
+                if (!string.IsNullOrWhiteSpace(s) && !reasons.Contains(s)) reasons.Add(s);
+            }
+            if (el.TryGetProperty("candidate_issue", out var ci) && ci.ValueKind == JsonValueKind.True)
+                candidateIssue = true;
+            if (el.TryGetProperty("unmatched_candidate", out var um) && um.ValueKind == JsonValueKind.True)
+                unmatched = true;
+            if (status.Length == 0 && el.TryGetProperty("candidate_status", out var cs) && cs.ValueKind == JsonValueKind.String)
+                status = cs.GetString() ?? "";
+        }
+
+        Merge(primary);
+        if (fallback.ValueKind == JsonValueKind.Object && !fallback.Equals(primary))
+            Merge(fallback);
+        return (reasons.ToArray(), candidateIssue, unmatched, status);
+    }
+
+    internal static bool HasFatalQualityReport(string? qualityJson)
+    {
+        if (string.IsNullOrWhiteSpace(qualityJson) || qualityJson == "{}") return false;
+        try
+        {
+            var report = JsonSerializer.Deserialize<QualityReport>(qualityJson, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            return report is not null && report.HasFatalPositioningIssue;
+        }
+        catch (JsonException) { return false; }
+    }
+
+    internal static bool HasBlurOnlyQualityReport(string? qualityJson)
+    {
+        if (string.IsNullOrWhiteSpace(qualityJson) || qualityJson == "{}") return false;
+        try
+        {
+            var report = JsonSerializer.Deserialize<QualityReport>(qualityJson, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            return report is not null && report.Issues.Length > 0 && !report.HasFatalPositioningIssue;
+        }
+        catch (JsonException) { return false; }
+    }
+
+    public static string BuildDeterministicPairsJson(BatchRow batch, IReadOnlyList<PageRow> pages)
+    {
+        var active = pages.Where(p => p.Status != "excluded").ToList();
+        if (active.Count == 0 || active.Any(p => p.RecognitionJson == "{}"))
+            throw new InvalidOperationException("请先完成本地识读后再配对。");
+        var fronts = active.Where(p => p.Side == "front").OrderBy(p => p.Sequence).ToArray();
+        var backs = active.Where(p => p.Side == "back").OrderBy(p => p.Sequence).ToArray();
+        if (batch.BackOrder == "reverse") Array.Reverse(backs);
+        if (fronts.Length == 0 || (batch.Sides == 2 && fronts.Length != backs.Length))
+            throw new InvalidOperationException("正反面数量不符，请处理缺面后再确认。");
+        if (batch.CaptureMode == "duplex" && fronts.Any(p => !backs.Any(b => b.Sequence == p.Sequence)))
+            throw new InvalidOperationException("自动双面的纸张序号不完整。");
+
+        var anonymous = batch.StatisticsSheet;
+        var pairs = new List<object>(fronts.Length);
+        for (var i = 0; i < fronts.Length; i++)
+        {
+            string? candidate = null;
+            if (!anonymous)
+            {
+                var rec = ParseJson(fronts[i].RecognitionJson);
+                candidate = rec.ValueKind == JsonValueKind.Object && rec.TryGetProperty("candidate_number", out var cEl) && cEl.ValueKind == JsonValueKind.String
+                    ? cEl.GetString() ?? ""
+                    : "";
+            }
+            var pageIds = batch.Sides == 2
+                ? new[] { fronts[i].CaptureId, (batch.CaptureMode == "duplex" ? backs.Single(b => b.Sequence == fronts[i].Sequence) : backs[i]).CaptureId }
+                : new[] { fronts[i].CaptureId };
+            pairs.Add(new { candidate_number = candidate, pages = pageIds });
+        }
+        return JsonSerializer.Serialize(pairs);
+    }
 
     public static SubjectCandidateIndex BuildSubjectCandidateIndex(
         string subjectId,
@@ -388,6 +499,7 @@ internal static class OnlineWorkspace
 
             var scannedSheets = 0;
             var blockedSheets = 0;
+            var anomalySheets = 0;
             var pendingUploadSheets = 0;
             var receivedSheets = 0;
             var preparingSheets = 0;
@@ -464,6 +576,7 @@ internal static class OnlineWorkspace
                         else
                         {
                             scannedSheets++;
+                            if (sheet.HasAnomaly) anomalySheets++;
                             if (sheet.StageGroup == "blocked") blockedSheets++;
                             else if (sheet.StageGroup == "uploaded") confirmedSheets++;
                             else if (sheet.StageGroup == "received") receivedSheets++;
@@ -504,6 +617,7 @@ internal static class OnlineWorkspace
                 status = tagStatus,
                 scanned_sheets = scannedSheets,
                 blocked_sheets = blockedSheets,
+                anomaly_sheets = anomalySheets,
                 pending_sheets = pendingUploadSheets,
                 received_sheets = receivedSheets,
                 preparing_sheets = preparingSheets,
@@ -554,7 +668,11 @@ internal static class OnlineWorkspace
         bool ReviewEditable,
         JsonElement? PendingMarks,
         bool SingleOvermark,
-        JsonElement? RecognitionOsd = null
+        JsonElement? RecognitionOsd = null,
+        string[]? AnomalyReasons = null,
+        bool CandidateIssue = false,
+        bool UnmatchedCandidate = false,
+        string CandidateStatus = ""
     );
 
     internal sealed record MergedPaperInternal(
@@ -577,7 +695,11 @@ internal static class OnlineWorkspace
         bool DuplicateScored = false,
         bool CanOverwrite = false,
         string DuplicateDefaultAction = "",
-        bool HasIntrinsicIssue = false
+        bool HasIntrinsicIssue = false,
+        bool HasAnomaly = false,
+        string[]? AnomalyReasons = null,
+        bool CandidateIssue = false,
+        bool UnmatchedCandidate = false
     );
 
     public static IReadOnlyList<object> BuildMergedScopePapers(
@@ -697,6 +819,10 @@ internal static class OnlineWorkspace
                 duplicate_scored = p.DuplicateScored || isScored,
                 can_overwrite = p.CanOverwrite,
                 can_delete = canDelete,
+                anomaly = p.HasAnomaly,
+                anomaly_reasons = p.AnomalyReasons ?? Array.Empty<string>(),
+                candidate_issue = p.CandidateIssue,
+                unmatched_candidate = p.UnmatchedCandidate,
                 source = p.Source,
                 created_at = p.CreatedAt,
                 front = p.Front is null ? null : FaceDto(p.Front, number),
@@ -897,6 +1023,10 @@ internal static class OnlineWorkspace
         recognition_osd = f.RecognitionOsd,
         review_editable = f.ReviewEditable,
         pending_marks = f.PendingMarks,
+        anomaly_reasons = f.AnomalyReasons ?? Array.Empty<string>(),
+        candidate_issue = f.CandidateIssue,
+        unmatched_candidate = f.UnmatchedCandidate,
+        candidate_status = f.CandidateStatus,
     };
 
     private static List<MergedPaperInternal> BuildBatchPapers(
@@ -977,7 +1107,7 @@ internal static class OnlineWorkspace
                     status = "excluded";
                     error = exclusionReason.Length > 0 ? exclusionReason : "已排除，原图保留";
                 }
-                else if (serverStatus == "quarantined" || cloudReviewPending || exceptionReason.Length > 0)
+                else if (serverStatus == "quarantined" || (cloudReviewPending && serverStatus == "received"))
                 {
                     status = "blocked";
                     error = exceptionReason.Length > 0 ? exceptionReason : "页面已隔离，请人工核查";
@@ -985,7 +1115,7 @@ internal static class OnlineWorkspace
                 else
                 {
                     status = "uploaded";
-                    error = batchStatus == "frozen" ? batchError : "";
+                    error = exceptionReason.Length > 0 ? exceptionReason : (batchStatus == "frozen" ? batchError : "");
                 }
             }
 
@@ -1012,6 +1142,39 @@ internal static class OnlineWorkspace
                 && !batchError.StartsWith("同步被服务器拒绝") && !batchError.StartsWith("原图已送交");
 
             var recognizedData = hasRemote ? rp : localRec;
+            var (anomalyReasons, candidateIssue, unmatchedCandidate, candidateStatus) = ReadAnomalyMeta(recognizedData, localRec);
+            var anomalyList = anomalyReasons.ToList();
+            if (lp is not null && HasBlurOnlyQualityReport(lp.QualityJson) && !anomalyList.Contains("页面可能模糊"))
+                anomalyList.Add("页面可能模糊");
+            if (exceptionReason.Length > 0 && !anomalyList.Contains(exceptionReason))
+                anomalyList.Add(exceptionReason);
+            if (!anonymous && side == "front" && (hasRemote ? serverStatus != "received" : localRecognized))
+            {
+                if (string.IsNullOrEmpty(candidate) || candidate.All(c => c == '?'))
+                {
+                    candidateIssue = true;
+                    unmatchedCandidate = true;
+                    if (candidateStatus.Length == 0) candidateStatus = "blank";
+                    if (!anomalyList.Any(r => r.Contains("准考证号未填涂", StringComparison.Ordinal)))
+                        anomalyList.Add("准考证号未填涂（空白）");
+                }
+                else if (!ValidCandidateNumber(candidate, candidateLength))
+                {
+                    candidateIssue = true;
+                    unmatchedCandidate = true;
+                    if (candidateStatus.Length == 0) candidateStatus = "invalid";
+                    if (!anomalyList.Any(r => r.Contains("位数不符", StringComparison.Ordinal) || r.Contains("缺填", StringComparison.Ordinal)))
+                        anomalyList.Add($"准考证号缺填、多涂或位数不符（当前识读：{candidate}）");
+                }
+                else if (rosterNames is { Count: > 0 } && !inSchoolDirectory)
+                {
+                    candidateIssue = true;
+                    unmatchedCandidate = true;
+                    if (candidateStatus.Length == 0) candidateStatus = "not_in_school";
+                    if (!anomalyList.Any(r => r.Contains("全校学生库", StringComparison.Ordinal)))
+                        anomalyList.Add($"准考证号 {candidate} 未在全校学生库中匹配到");
+                }
+            }
             JsonElement? answers = recognizedData.ValueKind == JsonValueKind.Object && recognizedData.TryGetProperty("selections",out var opts) && opts.ValueKind == JsonValueKind.Object ? opts : null;
             JsonElement? recognitionOsd = recognizedData.ValueKind == JsonValueKind.Object && recognizedData.TryGetProperty("recognition_osd", out var osdEl) && osdEl.ValueKind == JsonValueKind.Object
                 ? osdEl.Clone()
@@ -1033,7 +1196,7 @@ internal static class OnlineWorkspace
                 LinkedSubmissionId: linkedSubId,
                 Admitted: admitted,
                 Synced: received,
-                CloudReviewPending: cloudReviewPending || (!hasRemote && received && status == "blocked"),
+                CloudReviewPending: cloudReviewPending || (!hasRemote && received && serverStatus == "quarantined"),
                 LocalFileAvailable: localFileAvailable,
                 Recognized: hasRemote ? serverStatus != "received" : localRecognized,
                 LocalCutAvailable: localCutAvailable,
@@ -1051,7 +1214,11 @@ internal static class OnlineWorkspace
                 ReviewEditable: !groupFrozen && conflictReason.Length == 0 && !excluded && !superseded
                     && (hasRemote ? serverStatus is not ("received" or "quarantined")
                         : !received && localRecognized && status is "pending" or "blocked"),
-                PendingMarks: hasRemote && rp.TryGetProperty("external_mark_review",out var pendingMarks) ? pendingMarks : null
+                PendingMarks: hasRemote && rp.TryGetProperty("external_mark_review",out var pendingMarks) ? pendingMarks : null,
+                AnomalyReasons: anomalyList.ToArray(),
+                CandidateIssue: candidateIssue,
+                UnmatchedCandidate: unmatchedCandidate,
+                CandidateStatus: candidateStatus
             );
         }
 
@@ -1117,13 +1284,23 @@ internal static class OnlineWorkspace
             var (stageGroup, stageLabel, stageColor, issueDetail, actionHint, duplicateKind, duplicateScored, canOverwrite) = ClassifyPaper(
                 faces, front, back, duplex, batchStatus, batchError, candidateLength, conflictReason, groupFrozen, anonymous, local is not null, subjectIndex, hasSchoolDirectory);
 
+            var paperAnomalyReasons = faces.Where(f => !f.Excluded)
+                .SelectMany(f => f.AnomalyReasons ?? Array.Empty<string>())
+                .Where(s => !string.IsNullOrWhiteSpace(s))
+                .Distinct()
+                .ToArray();
+            var paperCandidateIssue = faces.Any(f => !f.Excluded && f.CandidateIssue);
+            var paperUnmatched = faces.Any(f => !f.Excluded && f.UnmatchedCandidate);
+            var hasAnomaly = paperAnomalyReasons.Length > 0 || paperCandidateIssue || paperUnmatched
+                || faces.Any(f => !f.Excluded && f.ServerStatus == "needs_review");
+
             var hasIntrinsicIssue =
                 conflictReason.Length > 0 ||
                 (duplex && (front is null || back is null || front.Excluded != back.Excluded)) ||
                 faces.Any(f => f.Status == "blocked" && !IsDuplicateBlockError(f.Error)) ||
                 (batchStatus == "frozen" && !IsDuplicateBlockError(batchError)) ||
                 faces.Any(f => !f.Excluded && !f.Recognized) ||
-                (!anonymous && (!ValidCandidateNumber(front?.Candidate ?? "", candidateLength) || (hasSchoolDirectory && front is not null && !front.InSchoolDirectory)));
+                hasAnomaly;
 
             result.Add(new MergedPaperInternal(
                 Key: key,
@@ -1144,7 +1321,11 @@ internal static class OnlineWorkspace
                 DuplicateKind: duplicateKind,
                 DuplicateScored: duplicateScored,
                 CanOverwrite: canOverwrite,
-                HasIntrinsicIssue: hasIntrinsicIssue
+                HasIntrinsicIssue: hasIntrinsicIssue,
+                HasAnomaly: hasAnomaly,
+                AnomalyReasons: paperAnomalyReasons,
+                CandidateIssue: paperCandidateIssue,
+                UnmatchedCandidate: paperUnmatched
             ));
         }
         return result;
@@ -1177,8 +1358,19 @@ internal static class OnlineWorkspace
             return ("excluded", "已被新扫覆盖", "default", "该张答卷已由后续重扫覆盖入库", "原图已保留用于历史审计", "", false, false);
         }
 
+        var faceAnomalies = active
+            .SelectMany(f => f.AnomalyReasons ?? Array.Empty<string>())
+            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .Distinct()
+            .ToArray();
+        var hasFaceAnomaly = faceAnomalies.Length > 0
+            || active.Any(f => f.CandidateIssue || f.UnmatchedCandidate || f.ServerStatus == "needs_review");
         if (active.Count > 0 && active.All(f => f.Admitted) && !conflictReason.Contains("不存在"))
+        {
+            if (hasFaceAnomaly)
+                return ("uploaded", "已入库 · 异常卷", "orange", string.Join("；", faceAnomalies), "已入库并隔离，请在后台纠错区处理", "", false, false);
             return ("uploaded", "已入库", "green", "", "可在后台查看结果", "", false, false);
+        }
         if (conflictReason.Length > 0)
         {
             return ("blocked", "版本/状态冲突", "orange", conflictReason, "不可直接上传，请核对或清理", "", false, false);
@@ -1218,65 +1410,80 @@ internal static class OnlineWorkspace
         }
 
         var candidate = front?.Candidate ?? "";
+        var nonFatalCandidateReasons = new List<string>(faceAnomalies);
+        var dupKind = "";
+        var dupScored = false;
+        var canOverwriteDup = false;
         if (!anonymous && !ValidCandidateNumber(candidate, candidateLength))
         {
-            return ("blocked", "需人工核对", "orange", "准考证号未填清或位数不符", "可本地更正考号，或确认提醒后强制上传云端纠错台", "", false, false);
+            var reason = string.IsNullOrEmpty(candidate) || candidate.All(c => c == '?')
+                ? "准考证号未填涂（空白）"
+                : $"准考证号缺填、多涂或位数不符（当前识读：{candidate}）";
+            if (!nonFatalCandidateReasons.Contains(reason)) nonFatalCandidateReasons.Add(reason);
         }
-        if (!anonymous && hasSchoolDirectory && front is not null && !front.InSchoolDirectory)
+        else if (!anonymous && hasSchoolDirectory && front is not null && !front.InSchoolDirectory)
         {
-            return ("blocked", "考号未匹配学生库", "orange", $"准考证号 {candidate} 未在全校学生库中匹配到", "可本地更正考号，或强制上传云端纠错台", "", false, false);
+            var reason = $"准考证号 {candidate} 未在全校学生库中匹配到";
+            if (!nonFatalCandidateReasons.Contains(reason)) nonFatalCandidateReasons.Add(reason);
         }
-        if (!anonymous && subjectIndex is not null)
+        if (!anonymous && subjectIndex is not null && ValidCandidateNumber(candidate, candidateLength))
         {
             if (subjectIndex.HasOtherGroupConflict(candidate))
             {
-                return ("blocked", "同科跨卡重号", "orange", "同科目其他题卡已有该考生答卷，按异常卷保留", "同科不同题卡不可覆盖，请核对原图或排除", "other_group_server", false, false);
+                dupKind = "other_group_server";
+                if (!nonFatalCandidateReasons.Any(r => r.Contains("重复", StringComparison.Ordinal) || r.Contains("已有", StringComparison.Ordinal)))
+                    nonFatalCandidateReasons.Add("同科目其他题卡已有该考生答卷（将作为异常卷上传核查）");
             }
-            var hasSameServer = subjectIndex.HasSameGroupServer(candidate);
-            var hasSameLocal = subjectIndex.HasSameGroupLocalDuplicate(candidate);
-            var scored = hasSameServer && subjectIndex.SameGroupScoredCandidates.Contains(candidate);
-            var canOverwrite = hasLocalBatch && !groupFrozen && active.All(f => !f.Admitted && !f.Superseded && !f.CloudReviewPending);
-            if (hasSameServer && hasSameLocal)
+            else
             {
-                var label = scored ? "重复考号 · 已有评分" : "重复考号 · 可覆盖";
-                var detail = scored
-                    ? "本题卡已有该考生答卷（已有教师评分）且本机存在重扫，覆盖将作废旧评分并排除其余重扫"
-                    : "本题卡云端及本机队列均有该考生答卷，确认覆盖后将保留当前张并覆盖原卷";
-                return ("blocked", label, "orange", detail, "点击「确认覆盖」核对后执行覆盖", "same_group_both", scored, canOverwrite);
-            }
-            if (hasSameServer)
-            {
-                var label = scored ? "重复考号 · 已有评分" : "重复考号 · 可覆盖";
-                var detail = scored
-                    ? "本题卡服务端已有该考生答卷且已有教师评分，确认覆盖将作废旧评分"
-                    : "本题卡服务端已有该考生答卷，确认后可用本次扫描覆盖原卷";
-                return ("blocked", label, "orange", detail, "点击「确认覆盖」核对后覆盖原答卷", "same_group_server", scored, canOverwrite);
-            }
-            if (hasSameLocal)
-            {
-                return ("blocked", "本批重号 · 可覆盖", "orange", "当前未入库队列中存在多张相同准考证号，确认后可保留当前张并自动排除旧张", "点击「确认覆盖」保留当前张并排除其余重扫", "local_duplicate", false, canOverwrite);
-            }
-            if (subjectIndex.Duplicate(candidate))
-            {
-                return ("blocked", "需人工核对", "orange", "同科或同批存在重复考号，按异常卷保留", "请核对重号原图后更正或排除重扫", "other_group_server", false, false);
+                var hasSameServer = subjectIndex.HasSameGroupServer(candidate);
+                var hasSameLocal = subjectIndex.HasSameGroupLocalDuplicate(candidate);
+                dupScored = hasSameServer && subjectIndex.SameGroupScoredCandidates.Contains(candidate);
+                canOverwriteDup = hasLocalBatch && !groupFrozen && active.All(f => !f.Admitted && !f.Superseded && !f.CloudReviewPending);
+                if (hasSameServer && hasSameLocal)
+                {
+                    dupKind = "same_group_both";
+                    nonFatalCandidateReasons.Add("本题卡云端及本机队列均有该考生答卷（将作为异常卷上传核查）");
+                }
+                else if (hasSameServer)
+                {
+                    dupKind = "same_group_server";
+                    nonFatalCandidateReasons.Add("本题卡服务端已有该考生答卷（将作为异常卷上传核查）");
+                }
+                else if (hasSameLocal)
+                {
+                    dupKind = "local_duplicate";
+                    nonFatalCandidateReasons.Add("当前队列存在重复准考证号（将作为异常卷上传核查）");
+                }
+                else if (subjectIndex.Duplicate(candidate))
+                {
+                    dupKind = "other_group_server";
+                    nonFatalCandidateReasons.Add("同科或同批存在重复考号（将作为异常卷上传核查）");
+                }
             }
         }
 
-        if (faces.Any(f => f.Status == "blocked") || batchStatus == "frozen")
+        if (faces.Any(f => f.Status == "blocked" && !IsDuplicateBlockError(f.Error)) || (batchStatus == "frozen" && !IsDuplicateBlockError(batchError)))
         {
             var detail = errors.Count > 0 ? string.Join(" · ", errors) : (batchError.Length > 0 ? batchError : "请核对原图与考号");
             return ("blocked", "需人工核对", "orange", detail, "查看原图核对、重识读或排除重扫", "", false, false);
         }
 
         var pendingRosterMatch = !anonymous && !(front?.RosterMatched ?? false);
+        var hasUploadAnomaly = hasFaceAnomaly || nonFatalCandidateReasons.Count > 0;
+        var anomalyDetail = string.Join("；", nonFatalCandidateReasons.Distinct());
 
         if (active.All(f => f.Synced))
         {
-            return ("received", "已上传 · 待入库", "blue", "", pendingRosterMatch ? "入库时按全校学生库核对考号" : "云端已收到全部扫描面", "", false, false);
+            return hasUploadAnomaly
+                ? ("received", "已上传 · 异常待入库", "orange", anomalyDetail, "云端已收到，配对入库时将标记为异常卷", dupKind, dupScored, canOverwriteDup)
+                : ("received", "已上传 · 待入库", "blue", "", pendingRosterMatch ? "入库时按全校学生库核对考号" : "云端已收到全部扫描面", "", false, false);
         }
 
         if (active.Any(f => f.Synced))
-            return ("pending", "部分已上传", "blue", "", $"已收到 {active.Count(f => f.Synced)}/{active.Count} 面，继续上传剩余面", "", false, false);
+            return ("pending", hasUploadAnomaly ? "部分已上传 · 异常卷" : "部分已上传", hasUploadAnomaly ? "orange" : "blue", anomalyDetail, $"已收到 {active.Count(f => f.Synced)}/{active.Count} 面，继续上传剩余面", dupKind, dupScored, canOverwriteDup);
+        if (hasUploadAnomaly)
+            return ("pending", "待上传 · 异常卷", "orange", anomalyDetail, "将随批次自动编号上传至后台纠错区处理", dupKind, dupScored, canOverwriteDup);
         if (pendingRosterMatch)
         {
             return ("pending", "待上传匹配纳入", "blue", "", "确认上传后按全校学生库匹配并纳入本题卡名单", "", false, false);
@@ -1343,7 +1550,7 @@ internal static class OnlineWorkspace
 
         var units = new List<NormalUploadUnit>();
         var skipped = new List<NormalUploadSkippedItem>();
-        int uploadableSheets = 0, remainingPending = 0, confirmedSheets = 0;
+        int uploadableSheets = 0, remainingPending = 0, confirmedSheets = 0, anomalySheets = 0;
         var nextSheetNumber = 1;
 
         foreach (var entry in orderedIds)
@@ -1352,6 +1559,7 @@ internal static class OnlineWorkspace
             var rp = entry.Remote?.Pages ?? Array.Empty<JsonElement>();
             var papers = BuildBatchPapers(
                 entry.Bid, entry.Local, entry.Remote, lp, rp, null, null, rosterMode, expectedCandLen, "", groupFrozen, anonymous, subjectIndex, tpl);
+            var batchAnomalyCount = papers.Count(p => p.StageGroup != "excluded" && p.HasAnomaly);
             var sheetNumbers = new Dictionary<string, int>(StringComparer.Ordinal);
             foreach (var p in papers)
             {
@@ -1384,6 +1592,7 @@ internal static class OnlineWorkspace
             if (b.Status == "paired" || rStatus == "paired" || settledPapers == papers.Count(p => p.StageGroup != "excluded"))
             {
                 confirmedSheets += settledPapers;
+                anomalySheets += batchAnomalyCount;
                 foreach(var paper in papers.Where(p => p.StageGroup != "excluded" && p.StageGroup != "uploaded"))
                 {
                     remainingPending++;
@@ -1431,14 +1640,23 @@ internal static class OnlineWorkspace
                 var batchSeenCandidates = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var p in activePages)
                 {
-                    if (remotePageMap.TryGetValue(p.CaptureId, out var rPage) && (Bool(rPage,"cloud_review_pending") || Text(rPage, "status") != "recognized" || Text(rPage, "exception_reason").Length > 0))
+                    if (remotePageMap.TryGetValue(p.CaptureId, out var rPage))
                     {
-                        unitReasons.Add(Text(rPage, "exception_reason", "服务端已隔离该页，请人工核查"));
-                        continue;
+                        var rPageStatus = Text(rPage, "status");
+                        if (rPageStatus == "quarantined" || (Bool(rPage, "cloud_review_pending") && rPageStatus == "received"))
+                        {
+                            unitReasons.Add(Text(rPage, "exception_reason", "服务端已隔离该页，请人工核查"));
+                            continue;
+                        }
                     }
                     if (p.Status == "blocked" || (p.CloudReceived && p.Status != "uploaded"))
                     {
-                        if (!IsDuplicateBlockError(p.Error))
+                        if (!IsDuplicateBlockError(p.Error) && !p.HasUploadableAnomaly && p.IsFatalPositioningError)
+                        {
+                            unitReasons.Add(p.Error.Length > 0 ? p.Error : "存在定位或纸张异常，需核对原图");
+                            continue;
+                        }
+                        if (!IsDuplicateBlockError(p.Error) && !p.HasUploadableAnomaly && p.RecognitionJson == "{}")
                         {
                             unitReasons.Add(p.Error.Length > 0 ? p.Error : "存在异常页面，需核对原图");
                             continue;
@@ -1462,58 +1680,26 @@ internal static class OnlineWorkspace
                     }
                     if (p.Status == "pending" && p.QualityJson != "{}" && !rec.TryGetProperty("operator_correction", out _))
                     {
-                        var qEl = ParseJson(p.QualityJson);
-                        if (qEl.TryGetProperty("passed", out var passedEl) && passedEl.ValueKind == JsonValueKind.False)
+                        // Non-fatal quality warnings (e.g., blur alone) proceed as anomaly sheets;
+                        // only fatal positioning/paper/resolution issues hold back auto-upload.
+                        if (HasFatalQualityReport(p.QualityJson))
                         {
-                            unitReasons.Add(Text(qEl, "summary", "未通过采集质量检查"));
+                            var qEl = ParseJson(p.QualityJson);
+                            unitReasons.Add(Text(qEl, "summary", "未通过定位或分辨率检查"));
                             continue;
                         }
                     }
                     if (p.Side == "front" && !anonymous)
                     {
                         var cand = Text(rec, "candidate_number");
-                        if (!ValidCandidateNumber(cand, expectedCandLen))
+                        if (ValidCandidateNumber(cand, expectedCandLen))
                         {
-                            unitReasons.Add("准考证号未填清或位数不符");
-                            continue;
-                        }
-                        if (schoolDirectory.Count > 0 && !schoolDirectory.ContainsKey(cand))
-                        {
-                            unitReasons.Add($"准考证号 {cand} 未在全校学生库中匹配到，请在本地核对更正考号后再上传");
-                            continue;
-                        }
-                        if (!batchSeenCandidates.Add(cand))
-                        {
-                            unitReasons.Add("同子批次内存在重复准考证号");
-                            continue;
-                        }
-                        if (subjectIndex.HasOtherGroupConflict(cand))
-                        {
-                            unitReasons.Add("同科其他题卡已有该考生答卷，不可跨卡上传");
-                            continue;
-                        }
-                        if (subjectIndex.ServerConfirmedCandidates.Contains(cand))
-                        {
-                            unitReasons.Add("首次扫描已正常入库，默认跳过本次重复扫描");
-                            continue;
-                        }
-                        if (claimedHealthyCandidates.Contains(cand))
-                        {
-                            unitReasons.Add("首次扫描已正常，默认跳过本次重复扫描");
-                            continue;
-                        }
-                        if (seenAbnormalCandidates.Contains(cand))
-                        {
-                            unitReasons.Add("首次扫描存在异常，默认覆盖旧异常记录（请点击执行覆盖）");
-                            continue;
-                        }
-                        if (subjectIndex.Duplicate(cand) && !subjectIndex.HasSameGroupLocalDuplicate(cand))
-                        {
-                            unitReasons.Add("同科存在重复考号，按异常保留");
-                            continue;
+                            batchSeenCandidates.Add(cand);
                         }
                     }
                 }
+                // Non-positioning candidate/school-directory/duplicate/elective anomalies are
+                // uploaded normally and tagged as anomaly sheets for the backend correction workbench.
                 if (unitReasons.Count > 0)
                 {
                     foreach (var cand in batchSeenCandidates) seenAbnormalCandidates.Add(cand);
@@ -1587,6 +1773,7 @@ internal static class OnlineWorkspace
                 var pendingFaceCount = activePages.Count(p => !p.CloudReceived && p.Status != "uploaded" && !remotePageMap.ContainsKey(p.CaptureId));
                 units.Add(new NormalUploadUnit(b.Id, primaryKey, firstNumber, paperCount, pendingFaceCount, modeLabel));
                 uploadableSheets += paperCount;
+                anomalySheets += batchAnomalyCount;
             }
         }
 
@@ -1598,7 +1785,8 @@ internal static class OnlineWorkspace
             RemainingPendingSheets: remainingPending,
             ConfirmedSheets: confirmedSheets,
             Units: units,
-            Skipped: skipped
+            Skipped: skipped,
+            AnomalySheets: anomalySheets
         );
     }
 }

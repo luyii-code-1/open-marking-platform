@@ -365,7 +365,7 @@ def create_route(kind):
                 if value.get('paper') not in ('A3','A4') or value.get('sides') not in (1,2):
                     raise HTTPException(422,'纸型或单双面无效')
                 is_external='external_sheet' in value
-                value.update(revision=0,status='draft',layout_version=3 if is_external else 4)
+                value.update(revision=0,status='draft',layout_version=4)
                 if is_external:
                     value['notice_template']='none'
                     value['auto_subjective_layout']=False
@@ -629,7 +629,15 @@ def upload_page(identifier:str,file:UploadFile=File(),capture_id:str=Form(),side
         subject=require(db,group['subject_id'],'subjects')
         from .scan_image_access import requires_ros
         if requires_ros(db,require(db,subject['project_id'],'projects')):
-            raise HTTPException(503,'本考试仅接受 ROS 直传，请使用支持直传的扫描台')
+            return JSONResponse(
+                status_code=503,
+                content={
+                    'detail': '当前考试已启用对象存储直传，请通过扫描台自动上传（异常卷将自动编号入库并进入后台纠错区）',
+                    'code': 'use_ros_direct_upload',
+                    'ros_required': True,
+                    'recommended_endpoint': f'/api/v1/scanner/batches/{identifier}/pages/register',
+                },
+            )
         if group.get('frozen'):raise HTTPException(409,RESULTS_REVIEW_GUIDE)
         if group.get('template_id')!=batch['template_id']:raise HTTPException(409,'本批次题卡已更换，请使用当前正式题卡新建批次')
         if batch['status']=='paired' or (batch['status']=='frozen' and not pending_review):
@@ -648,10 +656,13 @@ def upload_page(identifier:str,file:UploadFile=File(),capture_id:str=Form(),side
         if clean_scanner_error:page['scanner_error']=clean_scanner_error
         if client_report:page['scanner_report']=client_report
         has_quality_issues=bool(quality and quality['issues'])
+        fatal_quality_keys={'wrong_paper','multiple_qr','missing_markers','low_resolution','missing_binding','too_large','inspection_failed'}
+        has_fatal_quality=bool(quality and fatal_quality_keys.intersection(quality['issues']))
         if pending_review or has_quality_issues:
             if pending_review:page['review_upload']=True
-            batch['status']='frozen'
-            put(db,'scan-batches',batch,current['id'])
+            if has_fatal_quality or duplicate_slot:
+                batch['status']='frozen'
+                put(db,'scan-batches',batch,current['id'])
             review_reasons=[ISSUES[i] for i in quality['issues']] if has_quality_issues else []
             if clean_scanner_error and clean_scanner_error not in review_reasons:
                 review_reasons.append(clean_scanner_error)
@@ -763,8 +774,10 @@ def pair(identifier:str,body:dict|None=Body(default=None),current=Depends(scan_a
                 raise HTTPException(409,'正反面纸张序号不匹配，请核查漏扫或缺面后再确认配页')
             backs=[back_by_seq[seq] for seq in front_seqs]
         if any(p['status']=='received' for p in page_list):raise HTTPException(425,'页面正在后台识别，请稍后重试')
-        if any(p['status']!='recognized' for p in page_list): raise HTTPException(409,'存在待处理识别异常')
+        if any(p['status']=='quarantined' for p in page_list): raise HTTPException(409,'存在定位或串卷隔离异常页，请先排除后配对')
+        if any(p['status'] not in ('recognized','needs_review') for p in page_list): raise HTTPException(409,'存在未完成识读的异常页面')
         if anonymous:
+            if any(p['status']!='recognized' for p in page_list): raise HTTPException(409,'存在待处理识别异常')
             from .statistics_projects import confirm
             page_sets=[[front]+([backs[i]] if template['sides']==2 else []) for i,front in enumerate(fronts)]
             local=[{'candidate_number':None,'pages':[p['id'] for p in pages]} for pages in page_sets]
@@ -772,29 +785,45 @@ def pair(identifier:str,body:dict|None=Body(default=None),current=Depends(scan_a
                 raise HTTPException(409,'本地配页清单与服务器页面记录不一致，请核查后重新确认')
             confirm(db,batch,template,page_sets,current['id'])
             return receipt(put(db,'scan-batches',{**batch,'status':'paired'},current['id']))
-        numbers=[p['candidate_number'] for p in fronts]
-        from .candidate_numbers import valid_scan_number, resolve_scanned_students
-        if any(not valid_scan_number(n, template) for n in numbers):
-            raise HTTPException(409,'准考证号缺失、未识清或位数不符，请核对后配页')
-        if len(set(numbers)) != len(numbers):
-            raise HTTPException(409,'考号重复，请处理后配对')
         if body and 'local_pairs' in body:
-            local=[{'candidate_number':front['candidate_number'],'pages':[front['id']]+([backs[i]['id']] if template['sides']==2 else [])} for i,front in enumerate(fronts)]
-            if body['local_pairs']!=local:raise HTTPException(409,'本地配页清单与服务器页面记录不一致，请核查后重新确认')
+            expected_local=[{'candidate_number':(front.get('candidate_number') or ''),'pages':[front['id']]+([backs[i]['id']] if template['sides']==2 else [])} for i,front in enumerate(fronts)]
+            req_local=[{'candidate_number':(item.get('candidate_number') or ''),'pages':item.get('pages')} for item in (body['local_pairs'] or [])] if isinstance(body['local_pairs'],list) else None
+            if req_local!=expected_local:
+                # Allow match against local_candidate_number when cloud OCR auto-filled a blank/partial candidate.
+                expected_alt=[{'candidate_number':(front.get('local_candidate_number') if front.get('local_candidate_number') is not None else (front.get('candidate_number') or '')),'pages':[front['id']]+([backs[i]['id']] if template['sides']==2 else [])} for i,front in enumerate(fronts)]
+                if req_local!=expected_alt:
+                    raise HTTPException(409,'本地配页清单与服务器页面记录不一致，请核查后重新确认')
         group=require(db,batch['group_id'],'groups')
+        from .candidate_numbers import valid_scan_number, scanner_student_index
         from .school import enroll_students_in_group
         from .subject_submissions import submitted_students
         from .scanner_pipeline import submission_mark_stats
-        students = resolve_scanned_students(db, group, numbers)
-        student_ids = {student['id'] for student in students.values()}
-        if len(student_ids) != len(numbers):
-            raise HTTPException(409,'多个考号对应同一名学生，请核查后再配页')
-        if submitted_students(db, group, student_ids, include_current=False):
-            raise HTTPException(409,'同一学生在本科目其他题卡已有答卷，按异常卷处理，不可覆盖')
+        from .scan_identity import HOLD_STATUS, SOURCE as IDENTITY_SOURCE, subject_selection_issue
+        from .student_history import snapshot as history_snapshot
+        from .answer_slices import sync as sync_answer_slices
+        from .anomalies import check_submission as check_submission_anomalies
+        from uuid import NAMESPACE_URL, uuid5
+
+        student_idx = scanner_student_index(db, group)
+        resolved_by_front = {}
+        batch_student_counts = {}
+        matched_students = {}
+        for front in fronts:
+            raw_cand = '' if front.get('candidate_number') is None else str(front.get('candidate_number')).strip()
+            if valid_scan_number(raw_cand, template) and raw_cand in student_idx and student_idx[raw_cand] is not None:
+                stu = student_idx[raw_cand]
+                resolved_by_front[front['id']] = stu
+                matched_students[stu['id']] = stu
+                batch_student_counts[stu['id']] = batch_student_counts.get(stu['id'], 0) + 1
+            else:
+                resolved_by_front[front['id']] = None
+
+        matched_sids = set(matched_students)
+        other_group_dups = submitted_students(db, group, matched_sids, include_current=False) if matched_sids else set()
         existing_in_group = {
             s['student_id']: s for s in find(db, 'submissions', group_id=group['id'])
-            if s.get('student_id') in student_ids and (s.get('pages') or s.get('status') == 'absent')
-        }
+            if s.get('student_id') and s.get('student_id') in matched_sids and (s.get('pages') or s.get('status') == 'absent')
+        } if matched_sids else {}
         overwrite_existing = bool(body and body.get('overwrite_existing') is True)
         confirm_invalidate_marks = bool(body and body.get('confirm_invalidate_marks') is True)
         overwrite_reason = str((body or {}).get('overwrite_reason') or '').strip()[:500] or '扫描端重复扫描确认覆盖'
@@ -804,32 +833,101 @@ def pair(identifier:str,body:dict|None=Body(default=None),current=Depends(scan_a
             if not isinstance(raw_ov, list) or any(not isinstance(v, str) for v in raw_ov):
                 raise HTTPException(422, '待覆盖准考证号列表无效')
             overwrite_candidates = {v.strip() for v in raw_ov if v.strip()}
+
         existing_mark_stats = {}
-        if existing_in_group:
-            if not overwrite_existing:
-                raise HTTPException(409,'同一学生在本科目已有答卷，请核查题卡或执行补扫替换')
-            if overwrite_candidates is not None:
-                unconfirmed = [
-                    front['candidate_number'] for front in fronts
-                    if students[front['candidate_number']]['id'] in existing_in_group
-                    and front['candidate_number'] not in overwrite_candidates
-                ]
-                if unconfirmed:
-                    raise HTTPException(409, '存在未确认覆盖的重复准考证号，请重新确认：' + '、'.join(unconfirmed[:5]))
-            existing_mark_stats = submission_mark_stats(db, list(existing_in_group.values()))
-            scored_subs = [s for s in existing_in_group.values() if existing_mark_stats.get(s['id'], 0) > 0]
+        if overwrite_existing and existing_in_group:
+            overwrite_targets = {
+                sid: sub for sid, sub in existing_in_group.items()
+                if batch_student_counts.get(sid, 0) == 1
+                and sid not in other_group_dups
+                and (overwrite_candidates is None or any(
+                    resolved_by_front.get(f['id']) and resolved_by_front[f['id']]['id'] == sid
+                    and (f.get('candidate_number') or '').strip() in overwrite_candidates
+                    for f in fronts
+                ))
+            }
+            existing_mark_stats = submission_mark_stats(db, list(overwrite_targets.values()))
+            scored_subs = [s for s in overwrite_targets.values() if existing_mark_stats.get(s['id'], 0) > 0]
             if scored_subs and not confirm_invalidate_marks:
                 raise HTTPException(409, '所覆盖答卷已有教师主观题评分，须二次确认作废旧评分后再执行覆盖')
-        enroll_students_in_group(db, group, students.values(), current['id'])
+
+        # Auto-enroll every student found in the school directory into this card's roster
+        # (even if missing the elective subject tag; missing tags are marked as anomaly sheets).
+        if matched_students:
+            enroll_students_in_group(db, group, matched_students.values(), current['id'])
+
         overwritten_candidates = []
+        anomaly_count = 0
         now_ts = time.time()
         for index,front in enumerate(fronts):
-            student=students[front['candidate_number']]
-            from .student_history import snapshot
-            student=snapshot(db,student)
-            absent=statistics_sheet.uses_absence_mark(template) and front.get('absent_mark')
-            new_pages = [front['id']] + ([backs[index]['id']] if template['sides'] == 2 else [])
-            if student['id'] in existing_in_group:
+            back = backs[index] if template['sides'] == 2 else None
+            new_pages = [front['id']] + ([back['id']] if back else [])
+            sheet_pages = [front] + ([back] if back else [])
+            raw_cand = '' if front.get('candidate_number') is None else str(front.get('candidate_number')).strip()
+            student = resolved_by_front.get(front['id'])
+            absent = statistics_sheet.uses_absence_mark(template) and bool(front.get('absent_mark'))
+
+            issues = []
+            issue_codes = []
+            def add_issue(code, text):
+                if code and code not in issue_codes:
+                    issue_codes.append(code)
+                if text and text not in issues:
+                    issues.append(text)
+
+            unmatched = False
+            if not raw_cand or set(raw_cand) <= {'?'}:
+                unmatched = True
+                add_issue('candidate_blank', '准考证号未填涂（空白），请核对原图后绑定考生')
+            elif '?' in raw_cand or not valid_scan_number(raw_cand, template):
+                unmatched = True
+                add_issue('candidate_invalid', f'准考证号缺填、多涂或位数不符（当前识读：{raw_cand}），请核对原图后修正')
+            elif raw_cand not in student_idx:
+                unmatched = True
+                add_issue('candidate_not_in_school', f'准考证号「{raw_cand}」未在全校学生库中匹配到，请核对原图后绑定考生')
+            elif student_idx[raw_cand] is None:
+                unmatched = True
+                add_issue('candidate_ambiguous', f'准考证号「{raw_cand}」在学生库中对应多名学生，请先核查学生档案')
+            else:
+                if sel_issue := subject_selection_issue(db, group, student):
+                    add_issue('missing_subject_tag', sel_issue)
+
+            can_overwrite_this = bool(
+                overwrite_existing
+                and student is not None
+                and student['id'] in existing_in_group
+                and batch_student_counts.get(student['id'], 0) == 1
+                and student['id'] not in other_group_dups
+                and (overwrite_candidates is None or raw_cand in overwrite_candidates)
+                and not issues
+                and all(p.get('status') == 'recognized' for p in sheet_pages)
+            )
+
+            is_dup_conflict = False
+            if student is not None:
+                if batch_student_counts.get(student['id'], 0) > 1 or student['id'] in other_group_dups:
+                    is_dup_conflict = True
+                    add_issue('duplicate_subject', '同一学生同科出现多份题卡，所有重复答卷均暂停批阅与成绩统计，请核对实际作答人')
+                elif student['id'] in existing_in_group and not can_overwrite_this:
+                    is_dup_conflict = True
+                    add_issue('duplicate_subject', '同一学生同科出现多份题卡，所有重复答卷均暂停批阅与成绩统计，请核对实际作答人')
+
+            for p in sheet_pages:
+                if p.get('external_mark_review'):
+                    add_issue('uncertain_marks', '客观题或填涂结果存在不确定项，请核对原图')
+                if p.get('dual_recognition') == 'mismatch':
+                    add_issue('dual_mismatch', p.get('exception_reason') or '云端二次识读与扫描端结果不一致，请核对原图')
+                if not p.get('scanner_anomalies_resolved'):
+                    for raw_msg in (p.get('scanner_anomalies') or []):
+                        msg = str(raw_msg or '').strip()
+                        if not msg or any(k in msg for k in ('准考证号', '全校学生库', '科目标签', '多份题卡', '重复扫描')):
+                            continue
+                        add_issue('scanner_anomaly', msg)
+                if p.get('status') == 'needs_review' and not issues:
+                    add_issue('recognition_review', p.get('exception_reason') or '扫描识读存在待核查异常，请核对原图')
+
+            if can_overwrite_this:
+                snap = history_snapshot(db, student)
                 old_sub = dict(existing_in_group[student['id']])
                 old_template = get(db, old_sub.get('template_id'), 'templates') or template
                 all_qids = {q['id'] for q in old_template.get('questions', [])} | {q['id'] for q in template.get('questions', [])}
@@ -868,28 +966,88 @@ def pair(identifier:str,body:dict|None=Body(default=None),current=Depends(scan_a
                 room_tags = from_pages(db, new_pages) or batch.get('room_tags', [])
                 old_sub.update({
                     'template_id': template['id'],
-                    'student_snapshot': student,
+                    'student_snapshot': snap,
                     'room_tags': room_tags,
                     'grade_id': batch.get('grade_id'),
-                    'candidate_number': front['candidate_number'],
+                    'candidate_number': raw_cand,
                     'pages': new_pages,
                     'status': 'absent' if absent else 'ready',
                     'attendance_source': 'scan_mark' if absent else 'scan',
                     'overwritten_at': now_ts,
                     'overwritten_by': current['id'],
                 })
+                old_sub.pop('identity_review', None)
+                old_sub.pop('anomaly_reasons', None)
+                old_sub.pop('identity_issues', None)
+                old_sub.pop('unmatched_student', None)
                 submission = put(db, 'submissions', old_sub, current['id'])
-                overwritten_candidates.append(front['candidate_number'])
+                overwritten_candidates.append(raw_cand)
             else:
-                submission=put(db,'submissions',{'group_id':batch['group_id'],'template_id':template['id'],'student_id':student['id'],'student_snapshot':student,'room_tags':batch.get('room_tags',[]),'grade_id':batch.get('grade_id'),'candidate_number':front['candidate_number'],'pages':new_pages,'status':'absent' if absent else 'ready','attendance_source':'scan_mark' if absent else 'scan'},current['id'])
-            from .answer_slices import sync
-            submission=sync(db,submission,template,current['id'])
-            from .anomalies import check_submission
-            check_submission(db,submission,current['id'])
+                if student is not None:
+                    snap = history_snapshot(db, student)
+                    sub_student_id = student['id']
+                else:
+                    snap = {
+                        'id': '',
+                        'name': '',
+                        'candidate_number': raw_cand,
+                        'class_id': '',
+                        'class_name': '',
+                        'grade': '',
+                        'unmatched': True,
+                    }
+                    sub_student_id = ''
+                base_status = 'absent' if absent else 'ready'
+                sub_doc = {
+                    'group_id': batch['group_id'],
+                    'template_id': template['id'],
+                    'student_id': sub_student_id,
+                    'student_snapshot': snap,
+                    'room_tags': batch.get('room_tags', []),
+                    'grade_id': batch.get('grade_id'),
+                    'candidate_number': raw_cand,
+                    'batch_sequence': front.get('sequence'),
+                    'pages': new_pages,
+                    'status': HOLD_STATUS if issues else base_status,
+                    'attendance_source': 'scan_mark' if absent else 'scan',
+                }
+                if issues:
+                    anomaly_count += 1
+                    hold = {'reasons': issues, 'conflicting_page_ids': []}
+                    sub_doc.update(
+                        identity_previous_status=base_status,
+                        identity_review=hold,
+                        anomaly_reasons=issues,
+                        identity_issues=issue_codes,
+                    )
+                if unmatched:
+                    sub_doc['unmatched_student'] = True
+                submission = put(db, 'submissions', sub_doc, current['id'])
+
+            for p in sheet_pages:
+                if p.get('linked_submission_id') != submission['id']:
+                    p['linked_submission_id'] = submission['id']
+                    put(db, 'pages', p, current['id'])
+
+            submission = sync_answer_slices(db, submission, template, current['id'])
+            check_submission_anomalies(db, submission, current['id'])
+            if issues and not is_dup_conflict:
+                # Ensure an explicit open identity exception exists with submission_id linked.
+                eid = str(uuid5(NAMESPACE_URL, 'omp/scan-identity/' + front['id']))
+                if not get(db, eid, 'exceptions'):
+                    put(db, 'exceptions', {
+                        'id': eid, 'kind': 'identity', 'source': IDENTITY_SOURCE, 'status': 'open',
+                        'page_id': front['id'], 'batch_id': batch['id'], 'group_id': group['id'],
+                        'submission_id': submission['id'], 'reason': '；'.join(issues),
+                        'evidence': {'reasons': issues, 'conflicting_page_ids': []},
+                        'detected_at': now_ts,
+                    }, current['id'])
         batch['status']='paired'
         result_payload = receipt(put(db,'scan-batches',batch,current['id']))
         if overwritten_candidates:
             result_payload = {**result_payload, 'overwritten_count': len(overwritten_candidates), 'overwritten_candidates': overwritten_candidates}
+        if anomaly_count:
+            result_payload = {**result_payload, 'anomaly_count': anomaly_count, 'identity_review_count': anomaly_count}
         return result_payload
 
 

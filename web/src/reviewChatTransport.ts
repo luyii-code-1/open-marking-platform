@@ -1,6 +1,32 @@
 import {send} from './api';
 import {sendChatSignal} from './RealtimeStatus';
 
+export type ReviewChatSetting = {
+	enabled: boolean;
+	text_enabled: boolean;
+	voice_enabled: boolean;
+	screen_share_enabled: boolean;
+	force_webrtc: boolean;
+};
+
+export const DEFAULT_REVIEW_CHAT_SETTING: ReviewChatSetting = {
+	enabled: true,
+	text_enabled: true,
+	voice_enabled: true,
+	screen_share_enabled: true,
+	force_webrtc: false,
+};
+
+export function normalizeReviewChatSetting(raw?: Partial<ReviewChatSetting> | null): ReviewChatSetting {
+	return {
+		enabled: raw?.enabled ?? true,
+		text_enabled: raw?.text_enabled ?? true,
+		voice_enabled: raw?.voice_enabled ?? true,
+		screen_share_enabled: raw?.screen_share_enabled ?? true,
+		force_webrtc: Boolean(raw?.force_webrtc),
+	};
+}
+
 export type ChatMember = {
 	client_id: string;
 	user_id: string;
@@ -53,6 +79,7 @@ export type SharedScreenState = {
 };
 
 export type WatchRequest = {
+	kind: 'request' | 'invite';
 	from_client_id: string;
 	from_user_id: string;
 	from_user_name: string;
@@ -66,6 +93,9 @@ type PeerEntry = {
 	createdAt: number;
 	makingOffer: boolean;
 	polite: boolean;
+	connectTimer: ReturnType<typeof setTimeout> | null;
+	failedNotified: boolean;
+	lastScreenErrorAt: number;
 };
 
 const ICE_CONFIG: RTCConfiguration = {
@@ -74,6 +104,9 @@ const ICE_CONFIG: RTCConfiguration = {
 		{urls: 'stun:stun1.l.google.com:19302'},
 	],
 };
+
+const PEER_CONNECT_TIMEOUT_MS = 8000;
+const SCREEN_ERROR_THROTTLE_MS = 4000;
 
 function bytesToBase64(bytes: Uint8Array): string {
 	let binary = '';
@@ -143,13 +176,13 @@ function encodeWav16kMono(samples: Int16Array): Uint8Array {
 	view.setUint32(4, 36 + dataSize, true);
 	writeStr(8, 'WAVE');
 	writeStr(12, 'fmt ');
-	view.setUint32(16, 16, true); // PCM chunk size
-	view.setUint16(20, 1, true); // PCM format
-	view.setUint16(22, 1, true); // Mono
+	view.setUint32(16, 16, true);
+	view.setUint16(20, 1, true);
+	view.setUint16(22, 1, true);
 	view.setUint32(24, RELAY_SAMPLE_RATE, true);
-	view.setUint32(28, RELAY_SAMPLE_RATE * 2, true); // Byte rate
-	view.setUint16(32, 2, true); // Block align
-	view.setUint16(34, 16, true); // Bits per sample
+	view.setUint32(28, RELAY_SAMPLE_RATE * 2, true);
+	view.setUint16(32, 2, true);
+	view.setUint16(34, 16, true);
 	writeStr(36, 'data');
 	view.setUint32(40, dataSize, true);
 	let offset = 44;
@@ -170,9 +203,15 @@ type PeerVoiceStream = {
 	lastReceivedAt: number;
 };
 
+function isPeerConnected(pc: RTCPeerConnection): boolean {
+	return pc.connectionState === 'connected'
+		|| pc.iceConnectionState === 'connected'
+		|| pc.iceConnectionState === 'completed';
+}
+
 /**
  * Manages peer-to-peer WebRTC voice + DataChannel screen/cursor sync
- * with automatic WebSocket relay fallback when direct P2P cannot connect.
+ * with optional relay fallback when forceWebRtc is disabled.
  */
 export class ReviewChatMesh {
 	private selfClientId = '';
@@ -184,8 +223,11 @@ export class ReviewChatMesh {
 	private speakerMuted = false;
 	private micMuted = true;
 	private voiceJoined = false;
-	private publicSharing = false;
+	private voiceEnabled = true;
+	private screenShareEnabled = true;
+	private forceWebRtc = false;
 	private approvedViewerIds = new Set<string>();
+	private watchingPeerId = '';
 	private audioCtx: AudioContext | null = null;
 	private relaySource: MediaStreamAudioSourceNode | null = null;
 	private relayProcessor: ScriptProcessorNode | null = null;
@@ -203,10 +245,20 @@ export class ReviewChatMesh {
 		private readonly callbacks: {
 			onScreenState: (fromClientId: string, state: SharedScreenState) => void;
 			onSpeakingChange: (speaking: boolean) => void;
+			onTransportError?: (peerClientId: string, reason: string) => void;
+			onPeerConnectionState?: (peerClientId: string, state: RTCPeerConnectionState | 'timeout') => void;
+		},
+		options?: {
+			forceWebRtc?: boolean;
+			voiceEnabled?: boolean;
+			screenShareEnabled?: boolean;
 		},
 	) {
 		this.templateId = scope.templateId;
 		this.questionId = scope.questionId;
+		this.forceWebRtc = Boolean(options?.forceWebRtc);
+		this.voiceEnabled = options?.voiceEnabled ?? true;
+		this.screenShareEnabled = options?.screenShareEnabled ?? true;
 	}
 
 	private postRtcSignal(targetClientId: string, signal: Record<string, unknown>) {
@@ -224,7 +276,15 @@ export class ReviewChatMesh {
 	}
 
 	private postVoiceChunk(targetClientIds: string[], mime: string, data: string, seq: number) {
-		if (this.destroyed || !this.selfClientId || !this.templateId || !this.questionId || targetClientIds.length === 0) {
+		if (
+			this.destroyed
+			|| this.forceWebRtc
+			|| !this.voiceEnabled
+			|| !this.selfClientId
+			|| !this.templateId
+			|| !this.questionId
+			|| targetClientIds.length === 0
+		) {
 			return;
 		}
 
@@ -239,19 +299,132 @@ export class ReviewChatMesh {
 		}).catch(() => {});
 	}
 
+	private reportTransportError(peerId: string, reason: string) {
+		if (this.destroyed || !this.forceWebRtc) {
+			return;
+		}
+
+		this.callbacks.onTransportError?.(peerId, reason);
+	}
+
+	private clearConnectTimer(entry: PeerEntry) {
+		if (entry.connectTimer !== null) {
+			clearTimeout(entry.connectTimer);
+			entry.connectTimer = null;
+		}
+	}
+
+	private startConnectTimer(entry: PeerEntry) {
+		this.clearConnectTimer(entry);
+		if (this.destroyed || isPeerConnected(entry.pc)) {
+			return;
+		}
+
+		entry.connectTimer = setTimeout(() => {
+			entry.connectTimer = null;
+			if (this.destroyed || this.peers.get(entry.peerId) !== entry) {
+				return;
+			}
+
+			if (isPeerConnected(entry.pc)) {
+				return;
+			}
+
+			this.callbacks.onPeerConnectionState?.(entry.peerId, 'timeout');
+			if (this.forceWebRtc && !entry.failedNotified) {
+				entry.failedNotified = true;
+				this.reportTransportError(entry.peerId, '点对点连接超时');
+			}
+		}, PEER_CONNECT_TIMEOUT_MS);
+	}
+
 	setSelfClientId(id: string) {
 		this.selfClientId = id;
 	}
 
-	setShareScope(publicSharing: boolean, approvedViewerIds: string[]) {
-		this.publicSharing = publicSharing;
-		this.approvedViewerIds = new Set(approvedViewerIds);
-		if (this.selfClientId && typeof RTCPeerConnection !== 'undefined') {
+	setForceWebRtc(flag: boolean) {
+		const next = Boolean(flag);
+		const changed = next !== this.forceWebRtc;
+		this.forceWebRtc = next;
+		if (!next) {
+			if (changed && this.voiceEnabled && this.voiceJoined && !this.micMuted) {
+				this.startRelayRecorderIfNeeded();
+			}
+
+			return;
+		}
+
+		this.stopRelayRecorder();
+		for (const stream of this.voiceStreams.values()) {
+			this.clearVoiceStream(stream);
+		}
+
+		this.voiceStreams.clear();
+		for (const entry of this.peers.values()) {
+			if (isPeerConnected(entry.pc)) {
+				continue;
+			}
+
+			if (entry.pc.connectionState === 'failed' || entry.pc.iceConnectionState === 'failed') {
+				if (!entry.failedNotified) {
+					entry.failedNotified = true;
+					this.reportTransportError(entry.peerId, '点对点连接失败');
+				}
+			} else if (Date.now() - entry.createdAt >= PEER_CONNECT_TIMEOUT_MS) {
+				if (!entry.failedNotified) {
+					entry.failedNotified = true;
+					this.reportTransportError(entry.peerId, '点对点连接超时');
+				}
+			} else if (entry.connectTimer === null) {
+				this.startConnectTimer(entry);
+			}
+		}
+	}
+
+	setModuleFlags(voiceEnabled: boolean, screenShareEnabled: boolean) {
+		this.voiceEnabled = Boolean(voiceEnabled);
+		this.screenShareEnabled = Boolean(screenShareEnabled);
+		if (!this.voiceEnabled) {
+			this.disableMicrophone();
+			this.setVoiceState(false, true, this.speakerMuted);
+		}
+
+		if (!this.screenShareEnabled) {
+			this.approvedViewerIds.clear();
+			this.watchingPeerId = '';
+		}
+
+		if (!this.voiceEnabled && !this.screenShareEnabled) {
+			for (const peerId of [...this.peers.keys()]) {
+				this.closePeer(peerId);
+			}
+		} else {
+			this.syncRoster([...this.members.values()]);
+		}
+	}
+
+	setShareScope(approvedViewerIds: string[]) {
+		this.approvedViewerIds = this.screenShareEnabled ? new Set(approvedViewerIds) : new Set();
+		if (this.selfClientId && this.screenShareEnabled && typeof RTCPeerConnection !== 'undefined') {
 			for (const viewerId of this.approvedViewerIds) {
 				if (viewerId !== this.selfClientId && this.members.has(viewerId) && !this.peers.has(viewerId)) {
 					this.ensurePeer(viewerId, this.selfClientId < viewerId);
 				}
 			}
+		}
+	}
+
+	setWatchingPeer(peerId: string) {
+		this.watchingPeerId = this.screenShareEnabled ? peerId : '';
+		if (
+			this.watchingPeerId
+			&& this.selfClientId
+			&& this.watchingPeerId !== this.selfClientId
+			&& this.members.has(this.watchingPeerId)
+			&& typeof RTCPeerConnection !== 'undefined'
+			&& !this.peers.has(this.watchingPeerId)
+		) {
+			this.ensurePeer(this.watchingPeerId, this.selfClientId < this.watchingPeerId);
 		}
 	}
 
@@ -283,14 +456,12 @@ export class ReviewChatMesh {
 
 		this.members = nextMap;
 
-		// Close removed peers
 		for (const peerId of [...this.peers.keys()]) {
 			if (!nextMap.has(peerId)) {
 				this.closePeer(peerId);
 			}
 		}
 
-		// Connect peers that need voice or screen sharing
 		if (!this.selfClientId || typeof RTCPeerConnection === 'undefined') {
 			return;
 		}
@@ -300,42 +471,44 @@ export class ReviewChatMesh {
 				continue;
 			}
 
-			const needLink = this.voiceJoined
-				|| member.voice_joined
-				|| member.sharing
-				|| this.publicSharing
-				|| this.approvedViewerIds.has(member.client_id);
-			if (needLink && !this.peers.has(member.client_id)) {
+			const needVoice = this.voiceEnabled && (this.voiceJoined || member.voice_joined);
+			const needShare = this.screenShareEnabled && (
+				this.approvedViewerIds.has(member.client_id)
+				|| this.watchingPeerId === member.client_id
+			);
+			if ((needVoice || needShare) && !this.peers.has(member.client_id)) {
 				this.ensurePeer(member.client_id, this.selfClientId < member.client_id);
 			}
 		}
 	}
 
 	setVoiceState(joined: boolean, muted: boolean, speakerMuted: boolean) {
-		this.voiceJoined = joined;
-		this.micMuted = muted;
-		this.speakerMuted = speakerMuted;
+		const effectiveJoined = Boolean(joined && this.voiceEnabled);
+		const effectiveMuted = effectiveJoined ? Boolean(muted) : true;
+		this.voiceJoined = effectiveJoined;
+		this.micMuted = effectiveMuted;
+		this.speakerMuted = Boolean(speakerMuted);
 		for (const entry of this.peers.values()) {
 			if (entry.audioEl) {
-				entry.audioEl.muted = speakerMuted || !joined;
+				entry.audioEl.muted = this.speakerMuted || !effectiveJoined;
 			}
 		}
 
 		if (this.localStream) {
 			for (const track of this.localStream.getAudioTracks()) {
-				track.enabled = joined && !muted;
+				track.enabled = effectiveJoined && !effectiveMuted;
 			}
 		}
 
-		if (joined && !speakerMuted) {
+		if (effectiveJoined && !this.speakerMuted) {
 			this.unlockPlayback();
 		}
 
-		if (joined && !muted) {
+		if (effectiveJoined && !effectiveMuted && !this.forceWebRtc) {
 			this.startRelayRecorderIfNeeded();
 		} else {
 			this.stopRelayRecorder();
-			if (this.lastSpeaking) {
+			if ((!effectiveJoined || effectiveMuted) && this.lastSpeaking) {
 				this.lastSpeaking = false;
 				this.callbacks.onSpeakingChange(false);
 			}
@@ -343,6 +516,10 @@ export class ReviewChatMesh {
 	}
 
 	async enableMicrophone(): Promise<void> {
+		if (!this.voiceEnabled) {
+			throw new Error('实时语音已关闭');
+		}
+
 		if (this.localStream) {
 			for (const track of this.localStream.getAudioTracks()) {
 				track.enabled = true;
@@ -365,7 +542,7 @@ export class ReviewChatMesh {
 			},
 			video: false,
 		});
-		if (this.destroyed) {
+		if (this.destroyed || !this.voiceEnabled) {
 			stream.getTracks().forEach(t => t.stop());
 			return;
 		}
@@ -412,7 +589,7 @@ export class ReviewChatMesh {
 			source.connect(analyser);
 			const data = new Uint8Array(analyser.frequencyBinCount);
 			this.speakingTimer = window.setInterval(() => {
-				if (!this.voiceJoined || this.micMuted) {
+				if (!this.voiceEnabled || !this.voiceJoined || this.micMuted) {
 					if (this.lastSpeaking) {
 						this.lastSpeaking = false;
 						this.callbacks.onSpeakingChange(false);
@@ -440,6 +617,10 @@ export class ReviewChatMesh {
 	}
 
 	private peersNeedingVoiceRelay(): string[] {
+		if (this.forceWebRtc || !this.voiceEnabled) {
+			return [];
+		}
+
 		const now = Date.now();
 		const fallbackIds: string[] = [];
 		for (const member of this.members.values()) {
@@ -448,7 +629,7 @@ export class ReviewChatMesh {
 			}
 
 			const entry = this.peers.get(member.client_id);
-			const connected = entry && (entry.pc.connectionState === 'connected' || entry.pc.iceConnectionState === 'connected' || entry.pc.iceConnectionState === 'completed');
+			const connected = entry && isPeerConnected(entry.pc);
 			if (!connected && (!entry || now - entry.createdAt > 3500 || entry.pc.connectionState === 'failed')) {
 				fallbackIds.push(member.client_id);
 			}
@@ -458,7 +639,7 @@ export class ReviewChatMesh {
 	}
 
 	private startRelayRecorderIfNeeded() {
-		if (this.relayProcessor || !this.localStream || typeof AudioContext === 'undefined') {
+		if (this.forceWebRtc || !this.voiceEnabled || this.relayProcessor || !this.localStream || typeof AudioContext === 'undefined') {
 			return;
 		}
 
@@ -475,7 +656,7 @@ export class ReviewChatMesh {
 			muteGain.gain.value = 0;
 			this.relayPendingSamples = [];
 			processor.onaudioprocess = event => {
-				if (this.destroyed || !this.voiceJoined || this.micMuted) {
+				if (this.destroyed || this.forceWebRtc || !this.voiceEnabled || !this.voiceJoined || this.micMuted) {
 					this.relayPendingSamples = [];
 					return;
 				}
@@ -565,7 +746,7 @@ export class ReviewChatMesh {
 	}
 
 	private flushVoiceStream(peerKey: string, ctx: AudioContext) {
-		if (this.destroyed || !this.voiceJoined || this.speakerMuted || this.playbackCtx !== ctx) {
+		if (this.destroyed || this.forceWebRtc || !this.voiceEnabled || !this.voiceJoined || this.speakerMuted || this.playbackCtx !== ctx) {
 			return;
 		}
 
@@ -599,7 +780,15 @@ export class ReviewChatMesh {
 		if (stream.pending.size > 0) {
 			stream.gapTimer = setTimeout(() => {
 				stream.gapTimer = null;
-				if (this.destroyed || !this.voiceJoined || this.speakerMuted || this.playbackCtx !== ctx || stream.pending.size === 0) {
+				if (
+					this.destroyed
+					|| this.forceWebRtc
+					|| !this.voiceEnabled
+					|| !this.voiceJoined
+					|| this.speakerMuted
+					|| this.playbackCtx !== ctx
+					|| stream.pending.size === 0
+				) {
 					return;
 				}
 
@@ -614,7 +803,7 @@ export class ReviewChatMesh {
 	}
 
 	playRelayedVoiceChunk(fromClientId: string, mime: string, base64: string, seq?: number) {
-		if (this.destroyed || !this.voiceJoined || this.speakerMuted) {
+		if (this.destroyed || this.forceWebRtc || !this.voiceEnabled || !this.voiceJoined || this.speakerMuted) {
 			return;
 		}
 
@@ -652,7 +841,14 @@ export class ReviewChatMesh {
 				}
 
 				void ctx.decodeAudioData(arrayBuffer.slice(0)).then(audioBuffer => {
-					if (this.destroyed || !this.voiceJoined || this.speakerMuted || this.playbackCtx !== ctx) {
+					if (
+						this.destroyed
+						|| this.forceWebRtc
+						|| !this.voiceEnabled
+						|| !this.voiceJoined
+						|| this.speakerMuted
+						|| this.playbackCtx !== ctx
+					) {
 						return;
 					}
 
@@ -685,12 +881,26 @@ export class ReviewChatMesh {
 		} catch {}
 	}
 
-	broadcastScreenState(state: SharedScreenState, targetClientId?: string) {
-		if (this.destroyed) {
+	private notifyScreenFallbackFailure(peerId: string) {
+		const entry = this.peers.get(peerId);
+		const now = Date.now();
+		if (entry && now - entry.lastScreenErrorAt < SCREEN_ERROR_THROTTLE_MS) {
 			return;
 		}
 
-		const canReceive = (peerId: string) => this.publicSharing || this.approvedViewerIds.has(peerId);
+		if (entry) {
+			entry.lastScreenErrorAt = now;
+		}
+
+		this.reportTransportError(peerId, '点对点连接未建立，画面同步失败');
+	}
+
+	broadcastScreenState(state: SharedScreenState, targetClientId?: string) {
+		if (this.destroyed || !this.screenShareEnabled) {
+			return;
+		}
+
+		const canReceive = (peerId: string) => this.approvedViewerIds.has(peerId);
 		const packet = JSON.stringify({kind: 'screen_state', state});
 		if (targetClientId) {
 			if (!canReceive(targetClientId)) {
@@ -703,6 +913,11 @@ export class ReviewChatMesh {
 					entry.dc.send(packet);
 					return;
 				} catch {}
+			}
+
+			if (this.forceWebRtc) {
+				this.notifyScreenFallbackFailure(targetClientId);
+				return;
 			}
 
 			sendChatSignal({type: 'chat_screen_state', target_client_id: targetClientId, state});
@@ -726,19 +941,30 @@ export class ReviewChatMesh {
 			fallbackTargets.push(member.client_id);
 		}
 
-		if (fallbackTargets.length > 0) {
-			if (this.publicSharing) {
-				sendChatSignal({type: 'chat_screen_state', state});
-			} else {
-				for (const viewerId of fallbackTargets) {
-					sendChatSignal({type: 'chat_screen_state', target_client_id: viewerId, state});
-				}
+		if (fallbackTargets.length === 0) {
+			return;
+		}
+
+		if (this.forceWebRtc) {
+			for (const viewerId of fallbackTargets) {
+				this.notifyScreenFallbackFailure(viewerId);
 			}
+
+			return;
+		}
+
+		for (const viewerId of fallbackTargets) {
+			sendChatSignal({type: 'chat_screen_state', target_client_id: viewerId, state});
 		}
 	}
 
 	async handleRtcSignal(fromClientId: string, signal: Record<string, any>) {
-		if (this.destroyed || !this.selfClientId || typeof RTCPeerConnection === 'undefined') {
+		if (
+			this.destroyed
+			|| !this.selfClientId
+			|| (!this.voiceEnabled && !this.screenShareEnabled)
+			|| typeof RTCPeerConnection === 'undefined'
+		) {
 			return;
 		}
 
@@ -779,11 +1005,44 @@ export class ReviewChatMesh {
 			createdAt: Date.now(),
 			makingOffer: false,
 			polite,
+			connectTimer: null,
+			failedNotified: false,
+			lastScreenErrorAt: 0,
 		};
 		this.peers.set(peerId, entry);
 
+		const handleStateUpdate = () => {
+			if (this.destroyed || this.peers.get(peerId) !== entry) {
+				return;
+			}
+
+			if (isPeerConnected(pc)) {
+				this.clearConnectTimer(entry);
+				entry.failedNotified = false;
+				this.callbacks.onPeerConnectionState?.(peerId, 'connected');
+				return;
+			}
+
+			if (pc.connectionState === 'failed' || pc.iceConnectionState === 'failed') {
+				this.clearConnectTimer(entry);
+				this.callbacks.onPeerConnectionState?.(peerId, 'failed');
+				if (!entry.failedNotified) {
+					entry.failedNotified = true;
+					this.reportTransportError(peerId, '点对点连接失败');
+				}
+			}
+		};
+
+		pc.onconnectionstatechange = handleStateUpdate;
+		pc.oniceconnectionstatechange = handleStateUpdate;
+
 		const bindDataChannel = (dc: RTCDataChannel) => {
 			entry.dc = dc;
+			dc.onopen = () => {
+				entry.failedNotified = false;
+				entry.lastScreenErrorAt = 0;
+			};
+
 			dc.onmessage = event => {
 				try {
 					const parsed = JSON.parse(String(event.data));
@@ -800,7 +1059,7 @@ export class ReviewChatMesh {
 			pc.ondatachannel = event => bindDataChannel(event.channel);
 		}
 
-		if (this.localStream) {
+		if (this.localStream && this.voiceEnabled) {
 			for (const track of this.localStream.getAudioTracks()) {
 				pc.addTrack(track, this.localStream);
 			}
@@ -839,6 +1098,7 @@ export class ReviewChatMesh {
 			}
 		};
 
+		this.startConnectTimer(entry);
 		return entry;
 	}
 
@@ -848,6 +1108,7 @@ export class ReviewChatMesh {
 			return;
 		}
 
+		this.clearConnectTimer(entry);
 		this.peers.delete(peerId);
 		try {
 			entry.dc?.close();

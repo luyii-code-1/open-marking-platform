@@ -91,7 +91,7 @@ def _auto_split_items_for_members(members):
     return out
 
 
-def pool_effective_config(template, assignment):
+def pool_effective_config(template, assignment, *, db=None, has_scores=None):
     members = pool_questions(template, assignment)
     if not members:
         return None
@@ -117,7 +117,29 @@ def pool_effective_config(template, assignment):
     if scoring_mode not in ('unified', 'split'):
         scoring_mode = 'unified'
     split_items = list(assignment.get('split_items') or []) if scoring_mode == 'split' else []
-    if assignment.get('scoring_point_source') != 'off' and (scoring_mode == 'unified' or not split_items):
+    if assignment.get('scoring_point_source') == 'off':
+        scoring_mode = 'unified'
+        split_items = []
+    elif assignment.get('scoring_point_source') == 'template':
+        locked = has_scores if has_scores is not None else (
+            pool_has_scores(db, template.get('id'), [q['id'] for q in members])
+            if db is not None and template.get('id')
+            else None
+        )
+        if locked is False:
+            auto_items = _auto_split_items_for_members(members)
+            if auto_items:
+                scoring_mode = 'split'
+                split_items = auto_items
+            else:
+                scoring_mode = 'unified'
+                split_items = []
+        elif locked is None and (scoring_mode == 'unified' or not split_items):
+            auto_items = _auto_split_items_for_members(members)
+            if auto_items:
+                scoring_mode = 'split'
+                split_items = auto_items
+    elif assignment.get('scoring_point_source') != 'off' and (scoring_mode == 'unified' or not split_items):
         auto_items = _auto_split_items_for_members(members)
         if auto_items:
             scoring_mode = 'split'
@@ -392,13 +414,13 @@ def validate_pool_assignment(db, template, assignment):
     else:
         assignment.pop('split_items', None)
 
-    cfg = pool_effective_config(template, assignment)
+    cfg = pool_effective_config(template, assignment, db=db)
     # Lock scoring_mode & split_items once any score has been produced for this pool.
     existing_row = None
     if current_id:
         existing_row = next((a for a in find(db, 'assignments', template_id=tid) if a['id'] == current_id), None)
     if existing_row is not None and pool_has_scores(db, tid, qids):
-        prev_cfg = pool_effective_config(template, existing_row)
+        prev_cfg = pool_effective_config(template, existing_row, has_scores=True)
         if prev_cfg:
             prev_mode = prev_cfg.get('scoring_mode', 'unified')
             new_mode = cfg.get('scoring_mode', 'unified')
@@ -677,7 +699,7 @@ def bind_snapshot_score_members(row, cols):
     return members
 
 
-def result_columns_for_template(template, assignments):
+def result_columns_for_template(template, assignments, *, db=None):
     """Build score column descriptors by scoring unit (single question, unified pool, or split item)."""
     assign_by_member = {}
     for a in assignments or ():
@@ -747,7 +769,7 @@ def result_columns_for_template(template, assignments):
         if a['id'] in handled_pools:
             continue
         handled_pools.add(a['id'])
-        cfg = pool_effective_config(template, a)
+        cfg = pool_effective_config(template, a, db=db)
         if not cfg:
             continue
         if cfg['scoring_mode'] == 'split' and len(cfg['split_items']) >= 1:

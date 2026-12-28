@@ -6,9 +6,10 @@ import {
 	templateExamId,
 	templateExamName,
 	type TeacherTemplateRow,
+	type TemplateOptionsData,
 } from './teacherTemplate';
 import {AnswerStatusTag, answerStatusMeta} from './AnswerKeyPanel';
-import {TeacherTemplateWorkbench} from './TeacherTemplateWorkbench';
+import {TeacherPublishExportModal, TeacherTemplateWorkbench} from './TeacherTemplateWorkbench';
 import {TeacherCollaborators} from './TeacherCollaborators';
 import {TeacherTemplateMetaModal} from './TeacherTemplateMetaModal';
 import {
@@ -22,6 +23,7 @@ import {
 	App,
 	Badge,
 	Card,
+	Checkbox,
 	Collapse,
 	Empty,
 	Form,
@@ -83,6 +85,7 @@ import {
 	projectArchiveFilters,
 	type ProjectArchiveFilter,
 } from './examNavigation';
+import {canExportTeacherPrintPdf, isProjectArchived} from './templateWorkflow';
 
 const {Text} = Typography;
 const isShared = (row: TeacherTemplateRow) => !!row.collaborator_ids?.length;
@@ -99,14 +102,6 @@ type CardForm = {
 	target_project_id?: string;
 };
 
-type TemplateOptions = {
-	projects: {id: string; name: string; exam_status?: string; status?: string}[];
-	grades: {id: string; name: string; color?: string}[];
-	subjects: {id: string; name: string; color?: string}[];
-	custom_tags?: string[];
-	tag_colors: Record<string, string>;
-};
-
 const collaborators = (values: CardForm) => (values.collaborative ? values.collaborator_ids : []);
 
 export function TeacherTemplates({
@@ -118,9 +113,10 @@ export function TeacherTemplates({
 	initialTemplateId?: string;
 	onNavigate: (hash: string) => void;
 }) {
+	const [showArchivedExams, setShowArchivedExams] = useState(false);
 	const list = useResource<TeacherTemplateRow[]>('/teacher-templates?include_archived=true', []);
-	const templateOptions = useResource<TemplateOptions>(
-		'/teacher-templates/options',
+	const templateOptions = useResource<TemplateOptionsData>(
+		`/teacher-templates/options?include_archived=${showArchivedExams ? 'true' : 'false'}`,
 		{
 			projects: [], grades: [], subjects: [], tag_colors: {},
 		},
@@ -160,11 +156,17 @@ export function TeacherTemplates({
 
 	const examOptions = useMemo(
 		() =>
-			templateOptions.data.projects.map(p => ({
-				value: p.id,
-				label: p.exam_status === 'completed' ? `${p.name}（已结束）` : p.name,
-			})),
-		[templateOptions.data.projects],
+			templateOptions.data.projects
+				.filter(p => showArchivedExams || !isProjectArchived(p))
+				.map(p => ({
+					value: p.id,
+					label: isProjectArchived(p)
+						? `${p.name}（已归档）`
+						: p.exam_status === 'completed'
+							? `${p.name}（已结束）`
+							: p.name,
+				})),
+		[templateOptions.data.projects, showArchivedExams],
 	);
 
 	const customTagOptions = useMemo(() => {
@@ -205,6 +207,8 @@ export function TeacherTemplates({
 	const [adoptName, setAdoptName] = useState('');
 	const [adoptPublish, setAdoptPublish] = useState(false);
 	const [metaTarget, setMetaTarget] = useState<TeacherTemplateRow | null>(null);
+	const [publishExportTarget, setPublishExportTarget] = useState<TeacherTemplateRow | null>(null);
+	const [showArchivedAssign, setShowArchivedAssign] = useState(false);
 	const [rejectTarget, setRejectTarget] = useState<TeacherTemplateRow | null>(null);
 	const [rejectReason, setRejectReason] = useState('');
 	const [actionBusy, setActionBusy] = useState(false);
@@ -640,6 +644,24 @@ export function TeacherTemplates({
 		/>
 	);
 
+	const publishExportModal = (
+		<TeacherPublishExportModal
+			open={!!publishExportTarget}
+			row={publishExportTarget}
+			onClose={() => setPublishExportTarget(null)}
+			onPublished={async result => {
+				if (result.teacher_template) {
+					updateEditor(result.teacher_template);
+				}
+
+				await Promise.all([list.reload(), templateOptions.reload()]);
+			}}
+			onConflict={() => {
+				void list.reload();
+			}}
+		/>
+	);
+
 	if (initialTemplateId) {
 		if (editingRow?.id !== initialTemplateId) {
 			return (
@@ -705,8 +727,12 @@ export function TeacherTemplates({
 		}
 
 		for (const p of templateOptions.data.projects) {
+			if (!showArchivedExams && projectFilter === 'current' && isProjectArchived(p)) {
+				continue;
+			}
+
 			if (p.id && p.name && !map.has(p.id)) {
-				map.set(p.id, p.name);
+				map.set(p.id, isProjectArchived(p) ? `${p.name}（已归档）` : p.name);
 			}
 		}
 
@@ -1008,6 +1034,17 @@ export function TeacherTemplates({
 								{adopted ? '再次采用' : '采用到考试'}
 							</ListActionButton>
 						)}
+						{canExportTeacherPrintPdf({
+							status: row.status,
+							canEdit: row.can_edit,
+							canSelfPublish: row.can_self_publish,
+							management,
+							externalSheet: row.definition?.external_sheet,
+						}) && (
+							<ListActionButton onClick={() => setPublishExportTarget(row)}>
+								导出正式打印稿
+							</ListActionButton>
+						)}
 						{management && reviewing && <ListActionButton onClick={() => openReject(row)}>退回</ListActionButton>}
 						{row.can_delete && (
 							<ListActionButton
@@ -1229,6 +1266,21 @@ export function TeacherTemplates({
 								...examsInFilter,
 							]}
 						/>
+						<Checkbox
+							checked={showArchivedExams}
+							onChange={e => {
+								const next = e.target.checked;
+								setShowArchivedExams(next);
+								if (!next && examFilter !== 'all' && examFilter !== '__unassigned__') {
+									const target = templateOptions.data.projects.find(p => p.id === examFilter);
+									if (isProjectArchived(target)) {
+										setExamFilter('all');
+									}
+								}
+							}}
+						>
+							显示已归档
+						</Checkbox>
 						<Select
 							showSearch
 							optionFilterProp='label'
@@ -1440,19 +1492,41 @@ export function TeacherTemplates({
 					message='选择考试题卡和制卡教师。每位教师都能从通知中心进入制卡。'
 				/>
 				<Form form={assignForm} layout='vertical' onFinish={createTaskCard}>
-					<Form.Item name='group_id' label='目标考试题卡' rules={[{required: true, message: '请选择目标考试题卡'}]}>
+					<Form.Item
+						label={
+							<div style={{
+								display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', gap: 8,
+							}}>
+								<span>目标考试题卡</span>
+								<Checkbox
+									checked={showArchivedAssign}
+									onChange={e => setShowArchivedAssign(e.target.checked)}
+								>
+									显示已归档
+								</Checkbox>
+							</div>
+						}
+						name='group_id'
+						rules={[{required: true, message: '请选择目标考试题卡'}]}
+					>
 						<Select
 							showSearch
 							optionFilterProp='label'
 							placeholder='搜索考试项目 / 科目 / 题卡'
 							options={groups.data
 								.filter(g => !g.frozen)
+								.filter(g => {
+									const s = subjects.data.find(item => item.id === g.subject_id);
+									const p = projects.data.find(item => item.id === s?.project_id);
+									return showArchivedAssign || !isProjectArchived(p);
+								})
 								.map(g => {
 									const s = subjects.data.find(item => item.id === g.subject_id);
 									const p = projects.data.find(item => item.id === s?.project_id);
+									const archived = isProjectArchived(p);
 									return {
 										value: g.id,
-										label: `${p?.name || ''} / ${s?.name || ''} / ${g.name}${g.template_id ? '（已有版式）' : ''}`,
+										label: `${p?.name || ''} / ${s?.name || ''} / ${g.name}${archived ? '（已归档）' : g.template_id ? '（已有版式）' : ''}`,
 									};
 								})}
 						/>
@@ -1513,7 +1587,22 @@ export function TeacherTemplates({
 						<Form.Item name='name' label='题卡标题' rules={[{required: true, whitespace: true, message: '请填写题卡标题'}]}>
 							<Input maxLength={100} placeholder='例如：高一数学周测答题卡' />
 						</Form.Item>
-						<Form.Item name='target_project_id' label='关联考试（选填）'>
+						<Form.Item
+							name='target_project_id'
+							label={
+								<div style={{
+									display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', gap: 8,
+								}}>
+									<span>关联考试（选填）</span>
+									<Checkbox
+										checked={showArchivedExams}
+										onChange={e => setShowArchivedExams(e.target.checked)}
+									>
+										显示已归档
+									</Checkbox>
+								</div>
+							}
+						>
 							<Select
 								allowClear
 								showSearch
@@ -1628,6 +1717,7 @@ export function TeacherTemplates({
 			{adoptModal}
 			{rejectModal}
 			{metaModal}
+			{publishExportModal}
 		</Space>
 	);
 }

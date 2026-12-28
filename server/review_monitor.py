@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException, Query
 from .db import connect, find, objects
 from .dependencies import user, system_admin, require
+from .exam_status import project_views
 from .cache import cached_json
 from .merged_questions import label as question_label
 from .review_pools import pool_effective_config, pool_question_ids
@@ -22,9 +23,21 @@ def catalog(db):
 
 
 @router.get('/projects')
-def projects(q:str='',selected_id:str='',page:int=Query(1,ge=1),page_size:int=Query(50,ge=1,le=200),current=Depends(user)):
+def projects(q:str='',selected_id:str='',include_archived:bool=True,page:int=Query(1,ge=1),page_size:int=Query(50,ge=1,le=200),current=Depends(user)):
     with connect() as db:
-        rows=[{'id':p['id'],'name':p.get('name','考试'),'school_tags':p.get('school_tags',[])} for p in catalog(db) if q.casefold() in p.get('name','').casefold()]
+        viewed = project_views(db, catalog(db))
+        rows=[
+            {
+                'id': p['id'],
+                'name': p.get('name', '考试'),
+                'school_tags': p.get('school_tags', []),
+                'exam_status': p['exam_status'],
+                'exam_status_mode': p['exam_status_mode'],
+            }
+            for p in viewed
+            if q.casefold() in p.get('name', '').casefold()
+            and (include_archived or p['exam_status'] != 'archived' or (selected_id and p['id'] == selected_id))
+        ]
     rows.reverse()
     if selected_id:rows.sort(key=lambda r:r['id']!=selected_id)
     return {'rows':rows[(page-1)*page_size:page*page_size],'total':len(rows)}

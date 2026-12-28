@@ -21,6 +21,7 @@ export type StudentSheetPage = {
 	image_url: string;
 	recognition_osd?: RecognitionOsd | null;
 	selections?: Record<string, string[]>;
+	absent_mark?: boolean | null;
 };
 
 export type StudentSheetMetadata = {
@@ -40,6 +41,7 @@ export type StudentSheetMetadata = {
 	class_name: string;
 	grade: string;
 	sides: number;
+	absent_mark?: boolean | null;
 	pages: StudentSheetPage[];
 	osd_geometry?: OsdGeometry | null;
 };

@@ -4,6 +4,7 @@ import {
 	Alert,
 	App,
 	Card,
+	Checkbox,
 	Descriptions,
 	Form,
 	Input,
@@ -200,6 +201,7 @@ export function Exceptions({
 	}, [groupId, initialGroupId]);
 	const group = groupId || selectedGroup;
 	const [schoolTag, setSchoolTag] = useState('');
+	const [showArchived, setShowArchived] = useState(false);
 	const [status, setStatus] = useState<string | undefined>('open');
 	const [category, setCategory] = useState<string>();
 	const [selected, setSelected] = useState<string[]>([]);
@@ -238,11 +240,22 @@ export function Exceptions({
 	]
 		.sort()
 		.map(s => ({value: s, label: s}));
+	const archivedProjectIds = new Set(projects.data.filter(p => p.exam_status === 'archived').map(p => String(p.id)));
+	const archivedGroupIds = new Set(
+		groups.data
+			.filter(g => {
+				const subj = subjects.data.find(s => s.id === g.subject_id);
+				return Boolean(subj && archivedProjectIds.has(String(subj.project_id)));
+			})
+			.map(g => String(g.id)),
+	);
+	const includeArchived = Boolean(groupId || showArchived || (group && archivedGroupIds.has(group)));
 	const queryParams = new URLSearchParams({
 		...(group ? {group_id: group} : {}),
 		...(status ? {status} : {}),
 		...(schoolTag ? {school_tag: schoolTag} : {}),
 		...(category ? {category} : {}),
+		include_archived: String(includeArchived),
 	});
 	const list = useResource<Row[]>(`/exceptions?${queryParams}`, []);
 	const configuration = useResource<Record<string, any>>(group ? `/groups/${group}/anomaly-rules` : null, {}, {live: false});
@@ -476,12 +489,31 @@ export function Exceptions({
 							statisticsUnits
 							placeholder='全部题卡'
 							value={group}
+							includeArchived={showArchived}
+							showArchivedToggle={false}
 							onChange={value => {
 								setGroup(value);
 								setSelected([]);
 								onGroupChange?.(value || '');
 							}}
 						/>
+					)}
+					{!groupId && (
+						<Checkbox
+							checked={showArchived}
+							onChange={e => {
+								const next = e.target.checked;
+								setShowArchived(next);
+								if (!next && group && archivedGroupIds.has(group)) {
+									setGroup('');
+									onGroupChange?.('');
+								}
+
+								setSelected([]);
+							}}
+						>
+							显示已归档
+						</Checkbox>
 					)}
 					<TagPicker
 						compact
@@ -538,11 +570,12 @@ export function Exceptions({
 								{
 									title: '题卡',
 									dataIndex: 'group_id',
-									render: (id: string) => {
+									render: (id: string, row: Row) => {
 										const g = groups.data.find(item => item.id === id);
 										const s = subjects.data.find(item => item.id === g?.subject_id);
 										const label = cardScopeLabel(g, subjects.data, projects.data);
-										return g && s
+										const archived = row.exam_status === 'archived' || archivedGroupIds.has(id);
+										const link = g && s
 											? (
 												<a
 													href={examPath({
@@ -559,6 +592,7 @@ export function Exceptions({
 											: (
 												label
 											);
+										return archived ? <Space size={6} wrap>{link}<Tag style={{marginInlineEnd: 0}}>已归档</Tag></Space> : link;
 									},
 								},
 							]

@@ -1,3 +1,4 @@
+import {useMemo, useState} from 'react';
 import {
 	Button,
 	Empty,
@@ -11,7 +12,12 @@ import {
 import {BarChartOutlined, ReadOutlined} from '@ant-design/icons';
 import {ExamName} from './ExamName';
 import {classResultsPath, lessonPath} from './examNavigation';
-import type {TeacherClassItem, TeacherWorkspaceData} from './TeacherWorkspacePanel';
+import {
+	filterTeacherWorkspace,
+	hasArchivedWorkspaceExams,
+	type TeacherClassItem,
+	type TeacherWorkspaceData,
+} from './TeacherWorkspacePanel';
 import {
 	classTitle,
 	studentCountLabel,
@@ -71,18 +77,21 @@ function MobileClassStudents({cls}: {cls: TeacherClassItem}) {
 }
 
 export function MobileTeacherWorkspace({data, loading, onNavigate}: Props) {
-	const {activeClass: selectedClass, openClass, closeClass, tab, setTab, examQuery, setExamQuery, filteredExams} = useTeacherClassDetails(data);
+	const [showArchived, setShowArchived] = useState(false);
+	const hasArchived = useMemo(() => hasArchivedWorkspaceExams(data), [data]);
+	const visibleData = useMemo(() => filterTeacherWorkspace(data, showArchived), [data, showArchived]);
+	const {activeClass: selectedClass, openClass, closeClass, tab, setTab, examQuery, setExamQuery, filteredExams} = useTeacherClassDetails(visibleData);
 
-	const classes = data.classes || [];
-	const scopedClasses = data.scoped_classes || [];
-	const permissionTags = data.permission_tags || [];
-	const schoolTags = data.school_tags || [];
+	const classes = visibleData.classes || [];
+	const scopedClasses = visibleData.scoped_classes || [];
+	const permissionTags = visibleData.permission_tags || [];
+	const schoolTags = visibleData.school_tags || [];
 	const classSections = [
 		{title: '我的任教班级', rows: classes, scoped: false},
 		{title: '权限范围班级', rows: scopedClasses, scoped: true},
 	];
 	const hasClasses = classes.length + scopedClasses.length > 0;
-	const summary = data.summary;
+	const summary = visibleData.summary;
 
 	if (!loading && !hasClasses && permissionTags.length === 0) {
 		return null;
@@ -109,6 +118,14 @@ export function MobileTeacherWorkspace({data, loading, onNavigate}: Props) {
 						<span>待评任务</span>
 					</div>
 				</div>
+
+				{(hasArchived || showArchived) && (
+					<div style={{display: 'flex', justifyContent: 'flex-end', paddingInline: 4}}>
+						<Button size='mini' fill='none' color='primary' onClick={() => setShowArchived(v => !v)}>
+							{showArchived ? '隐藏已归档考试' : '查看已归档考试'}
+						</Button>
+					</div>
+				)}
 
 				{(schoolTags.length > 0 || permissionTags.length > 0) && (
 					<List mode='card' header='授权职位与所属学校'>
@@ -238,7 +255,10 @@ export function MobileTeacherWorkspace({data, loading, onNavigate}: Props) {
 								filteredExams.map(exam => (
 									<div key={exam.project_id} className='m-app-exam-card'>
 										<div className='m-app-exam-card-head'>
-											<strong><ExamName name={exam.project_name} id={exam.project_id} /></strong>
+											<Space align='center' style={{'--gap': '6px'}}>
+												<strong><ExamName name={exam.project_name} id={exam.project_id} /></strong>
+												{exam.exam_status === 'archived' && <Tag fill='outline'>已归档</Tag>}
+											</Space>
 											<Tag fill='outline'>{exam.card_count} 科</Tag>
 										</div>
 										<div className='m-adm-tag-row'>

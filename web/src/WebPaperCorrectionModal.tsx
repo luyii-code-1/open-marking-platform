@@ -509,6 +509,7 @@ export function WebPaperCorrectionModal({
 																	side={page.side}
 																	candidateNumber={candidate || page.candidate_number}
 																	selections={selections}
+																	absentMark={page.side === 'front' ? absent : null}
 																/>
 															)}
 														</div>

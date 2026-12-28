@@ -75,6 +75,7 @@ export function ScanProjectList({
 	const canOpen = !locked && online;
 	const inProgressCount = projects.filter(p => (p.exam_status || 'in_progress') === 'in_progress').length;
 	const completedCount = projects.filter(p => p.exam_status === 'completed').length;
+	const archivedCount = projects.filter(p => p.exam_status === 'archived').length;
 
 	return (
 		<section className='scan-directory'>
@@ -84,6 +85,7 @@ export function ScanProjectList({
 						<Typography.Title level={4} style={{margin: 0}}>考试项目</Typography.Title>
 						<Tag color='blue'>进行中 {inProgressCount}</Tag>
 						<Tag>已完成 {completedCount}</Tag>
+						{archivedCount > 0 && <Tag>已归档 {archivedCount}</Tag>}
 					</Space>
 					<Space wrap>
 						<Segmented aria-label='项目状态' size='small' value={projectStatus} onChange={onStatusChange}
@@ -128,18 +130,22 @@ export function ScanProjectList({
 								title: '状态与标签',
 								width: 320,
 								render: (_, project) => {
+									const isArchived = project.exam_status === 'archived';
 									const completed = project.exam_status === 'completed';
 									const st = localStats.get(project.id);
 									const totalPending = st ? st.pending + st.blocked + st.unconfirmed : 0;
 									return (
 										<Space size={[4, 4]} wrap>
-											<Tag icon={completed ? <CheckCircleOutlined /> : <ClockCircleOutlined />} color={completed ? 'default' : 'blue'}>
-												{completed ? '已完成' : '进行中'}
+											<Tag
+												icon={isArchived ? <HistoryOutlined /> : completed ? <CheckCircleOutlined /> : <ClockCircleOutlined />}
+												color={isArchived || completed ? 'default' : 'blue'}
+											>
+												{isArchived ? '已归档' : completed ? '已完成' : '进行中'}
 											</Tag>
 											{st && st.blocked > 0 && <Tag color='orange'>本机待核对 {st.blocked} 面</Tag>}
 											{st && st.pending > 0 && <Tag color='cyan'>本机待上传 {st.pending} 面</Tag>}
 											{st && st.unconfirmed > 0 && <Tag color='blue'>待入库 {st.unconfirmed} 面</Tag>}
-											{totalPending === 0 && !completed && <Tag color='green'>无积压</Tag>}
+											{totalPending === 0 && !completed && !isArchived && <Tag color='green'>无积压</Tag>}
 										</Space>
 									);
 								},

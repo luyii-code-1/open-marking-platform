@@ -36,7 +36,7 @@ import {
 	type Template,
 } from './api';
 import {questionLabel} from './mergeQuestions';
-import {compareQuestionNumbers, isMajorQuestionNumber, questionNumberStr} from './questionNumbers';
+import {compareQuestionNumbers, questionNumberStr} from './questionNumbers';
 import {ScoringPointsEditor, summarizeScoringPoints} from './ScoringPointsEditor';
 import {updateRegionConfig} from './sheetEditing';
 import {
@@ -44,11 +44,11 @@ import {
 	createFreshSubjectiveRegion,
 	initialSubjectiveRegion,
 	resolveRegionConfig,
+	subjectiveHeaderHeightMm,
 	subjectiveInsetXMm,
 	syncSubjectiveQuestionHeights,
 	templateFontSizePt,
 } from './sheetRegions';
-import {SubjectiveGroupBar} from './SubjectiveGroupModal';
 import {FillBlankGeneratorModal} from './FillBlankGeneratorModal';
 
 const {Text} = Typography;
@@ -74,7 +74,6 @@ export function SubjectiveEditor({
 	onOpenSettings,
 	onEditRegionText,
 	onOpenAddModal,
-	onCombineGroup,
 	onArrangeLayout,
 	onDrawRegion,
 }: {
@@ -91,7 +90,7 @@ export function SubjectiveEditor({
 	onOpenSettings: (id: string) => void;
 	onEditRegionText: (questionId: string, regionIndex: number) => void;
 	onOpenAddModal: () => void;
-	onCombineGroup: () => void;
+	onCombineGroup?: () => void;
 	onArrangeLayout: () => void;
 	onDrawRegion: (questionId: string) => void;
 }) {
@@ -124,24 +123,51 @@ export function SubjectiveEditor({
 		const item = subjective.find(q => q.id === id);
 		return item && !item.parts && !item.group_items?.length && !item.scoring_points?.length;
 	});
-	const mergeableIds = scoreableIds.filter(id => {
-		const item = subjective.find(q => q.id === id);
-		return item && !item.print_parts && isMajorQuestionNumber(item.number);
-	});
 
-	const applyQuestionUpdate = (qid: string, nextQuestion: Question, syncHeight = false) => {
+	const applyQuestionUpdate = (
+		qid: string,
+		nextQuestion: Question,
+		syncHeight = false,
+		syncOptions?: {fitLineHeight?: boolean; fitRegionIndex?: number; snapLineFillFromCurrent?: boolean},
+	) => {
 		const updated = template.questions.map(q => (q.id === qid ? nextQuestion : q));
 		if (syncHeight) {
-			const synced = syncSubjectiveQuestionHeights({...template, questions: updated}, new Set([qid]));
+			const synced = syncSubjectiveQuestionHeights({...template, questions: updated}, new Set([qid]), syncOptions);
 			onChangeTemplate({questions: synced.questions});
 		} else {
 			onChangeTemplate({questions: updated});
 		}
 	};
 
-	const patchRegion = (q: Question, rIdx: number, patch: Partial<Region>, syncHeight = true) => {
-		const nextQ = updateRegionConfig(q, rIdx, patch);
-		applyQuestionUpdate(q.id, nextQ, syncHeight);
+	const patchRegion = (
+		q: Question,
+		rIdx: number,
+		patch: Partial<Region>,
+		syncHeight = true,
+		syncOptions?: {fitLineHeight?: boolean; fitRegionIndex?: number; snapLineFillFromCurrent?: boolean},
+	) => {
+		const prevReg = q.regions[rIdx];
+		let nextQ = updateRegionConfig(q, rIdx, patch);
+		if (prevReg && !syncOptions?.fitLineHeight && ('show_number' in patch || 'note' in patch)) {
+			const prevCfg = resolveRegionConfig(q, prevReg, rIdx);
+			const nextReg = nextQ.regions[rIdx];
+			const nextCfg = resolveRegionConfig(nextQ, nextReg, rIdx);
+			const label = String(nextQ.print_label || nextQ.number || '');
+			const oldHeader = subjectiveHeaderHeightMm(prevCfg.show_number, label, prevCfg.note, prevReg.width);
+			const newHeader = subjectiveHeaderHeightMm(nextCfg.show_number, label, nextCfg.note, nextReg.width);
+			const deltaHeader = (newHeader.headerTopMm + newHeader.extraHeightMm) - (oldHeader.headerTopMm + oldHeader.extraHeightMm);
+			if (Math.abs(deltaHeader) > 0.001) {
+				const bounds = columnBounds(template, nextReg.page, nextReg.x + (nextReg.width / 2));
+				const maxH = Math.max(12, bounds.bottom - nextReg.y);
+				const nextH = Math.round(Math.max(12, Math.min(maxH, nextReg.height + deltaHeader)) * 1000) / 1000;
+				nextQ = {
+					...nextQ,
+					regions: nextQ.regions.map((r, idx) => (idx === rIdx ? {...r, height: nextH, min_height: nextH} : r)),
+				};
+			}
+		}
+
+		applyQuestionUpdate(q.id, nextQ, syncHeight, syncOptions);
 	};
 
 	const addFreshRegion = (q: Question) => {
@@ -162,10 +188,11 @@ export function SubjectiveEditor({
 			anchor_y: 100,
 		};
 		const fresh = createFreshSubjectiveRegion(starter || fallback);
+		const nextIdx = q.regions.length;
 		const nextQ: Question = {...q, regions: [...q.regions, fresh]};
-		applyQuestionUpdate(q.id, nextQ, true);
+		applyQuestionUpdate(q.id, nextQ, true, {fitLineHeight: true, fitRegionIndex: nextIdx});
 		onSelectQuestion(q.id, fresh.page);
-		message.success(`已为第 ${questionLabel(q)} 题新增独立答题区（默认横线铺满，可单独配置）`);
+		message.success(`已为第 ${questionLabel(q)} 题新增独立答题区`);
 	};
 
 	return (
@@ -176,13 +203,6 @@ export function SubjectiveEditor({
 						<Button size='small' type='primary' icon={<PlusOutlined />} disabled={readOnly} onClick={onOpenAddModal}>
 							{template.sides === 2 ? `添加主观题（${page === 2 ? '背面' : '正面'}）` : '添加主观题'}
 						</Button>
-						<SubjectiveGroupBar
-							template={template}
-							page={page}
-							disabled={readOnly}
-							onApplyQuestions={questions => onChangeTemplate({questions})}
-							onSelectQuestion={(id, targetPage) => onSelectQuestion(id, targetPage)}
-						/>
 					</Space>
 					<Space wrap size={6}>
 						<Button size='small' disabled={readOnly || layoutBusy} loading={layoutBusy} onClick={onArrangeLayout}>
@@ -261,9 +281,6 @@ export function SubjectiveEditor({
 							}}
 						>
 							设分
-						</Button>
-						<Button size='small' disabled={saving || mergeableIds.length < 2} onClick={onCombineGroup}>
-							合并为题组
 						</Button>
 						<Popconfirm
 							title={`删除选中的 ${validSubIds.length} 道主观题？`}
@@ -512,12 +529,23 @@ export function SubjectiveEditor({
 																						className={`subj-style-pill${activeStyle === st.value ? ' is-active' : ''}`}
 																						onClick={() => {
 																							if (st.value === 'line') {
-																								patchRegion(q, rIdx, {
-																									style: 'line',
-																									line_fill: reg.line_fill ?? true,
-																									line_spacing: reg.line_spacing ?? 8.5,
-																									lines: reg.lines ?? 5,
-																								});
+																								const nextLineFill = activeStyle === 'line' ? (reg.line_fill ?? true) : true;
+																								patchRegion(
+																									q,
+																									rIdx,
+																									{
+																										style: 'line',
+																										line_fill: nextLineFill,
+																										line_spacing: reg.line_spacing ?? 8.5,
+																										lines: reg.lines ?? 5,
+																									},
+																									true,
+																									{
+																										fitLineHeight: true,
+																										fitRegionIndex: rIdx,
+																										snapLineFillFromCurrent: nextLineFill && activeStyle === 'line',
+																									},
+																								);
 																							} else if (st.value === 'grid') {
 																								patchRegion(q, rIdx, {
 																									style: 'grid',
@@ -543,45 +571,68 @@ export function SubjectiveEditor({
 																					<Checkbox
 																						disabled={readOnly}
 																						checked={rcfg.line_fill}
-																						onChange={e => patchRegion(q, rIdx, {style: 'line', line_fill: e.target.checked})}
+																						onChange={e => patchRegion(
+																							q,
+																							rIdx,
+																							{style: 'line', line_fill: e.target.checked},
+																							true,
+																							{
+																								fitLineHeight: true,
+																								fitRegionIndex: rIdx,
+																								snapLineFillFromCurrent: e.target.checked,
+																							},
+																						)}
 																					>
 																						铺满底层横线
 																					</Checkbox>
-																					{rcfg.line_fill
-																						? (
-																							<span className='subj-inline-field'>
-																								<span className='subj-inline-label'>行距</span>
-																								<InputNumber
-																									size='small'
-																									disabled={readOnly}
-																									min={5}
-																									max={20}
-																									step={0.5}
-																									style={{width: 64}}
-																									aria-label={`区域${rIdx + 1}行距`}
-																									value={rcfg.line_spacing}
-																									onChange={v => v !== null && patchRegion(q, rIdx, {line_spacing: v})}
-																								/>
-																								<span className='subj-inline-unit'>mm</span>
-																							</span>
-																						)
-																						: (
-																							<span className='subj-inline-field'>
-																								<span className='subj-inline-label'>行数</span>
-																								<InputNumber
-																									size='small'
-																									disabled={readOnly}
-																									min={1}
-																									max={100}
-																									precision={0}
-																									style={{width: 60}}
-																									aria-label={`区域${rIdx + 1}行数`}
-																									value={rcfg.lines}
-																									onChange={v => v !== null && patchRegion(q, rIdx, {lines: Math.max(1, Math.round(v))})}
-																								/>
-																								<span className='subj-inline-unit'>行</span>
-																							</span>
-																						)}
+																					<span className='subj-inline-field'>
+																						<span className='subj-inline-label'>行距</span>
+																						<InputNumber
+																							size='small'
+																							disabled={readOnly}
+																							min={5}
+																							max={20}
+																							step={0.5}
+																							style={{width: 64}}
+																							aria-label={`区域${rIdx + 1}行距`}
+																							value={rcfg.line_spacing}
+																							onChange={v => v !== null && patchRegion(
+																								q,
+																								rIdx,
+																								{line_spacing: v},
+																								true,
+																								{
+																									fitLineHeight: true,
+																									fitRegionIndex: rIdx,
+																									snapLineFillFromCurrent: rcfg.line_fill,
+																								},
+																							)}
+																						/>
+																						<span className='subj-inline-unit'>mm</span>
+																					</span>
+																					{!rcfg.line_fill && (
+																						<span className='subj-inline-field'>
+																							<span className='subj-inline-label'>行数</span>
+																							<InputNumber
+																								size='small'
+																								disabled={readOnly}
+																								min={1}
+																								max={100}
+																								precision={0}
+																								style={{width: 60}}
+																								aria-label={`区域${rIdx + 1}行数`}
+																								value={rcfg.lines}
+																								onChange={v => v !== null && patchRegion(
+																									q,
+																									rIdx,
+																									{lines: Math.max(1, Math.round(v))},
+																									true,
+																									{fitLineHeight: true, fitRegionIndex: rIdx},
+																								)}
+																							/>
+																							<span className='subj-inline-unit'>行</span>
+																						</span>
+																					)}
 																				</div>
 																			)}
 
@@ -626,24 +677,28 @@ export function SubjectiveEditor({
 																			</div>
 
 																			<div className='subj-region-actions'>
-																				<Button
-																					size='small'
-																					type='primary'
-																					ghost
-																					icon={<ThunderboltOutlined />}
-																					disabled={readOnly}
-																					onClick={() => setFillGenTarget({q, rIdx})}
-																				>
-																					可视化填空排版
-																				</Button>
-																				<Button
-																					size='small'
-																					icon={<EditOutlined />}
-																					disabled={readOnly}
-																					onClick={() => onEditRegionText(q.id, rIdx)}
-																				>
-																					{rcfg.content_html.trim() ? '编辑本区题干/填空' : '添加本区题干/填空'}
-																				</Button>
+																				{activeStyle !== 'line' && (
+																					<>
+																						<Button
+																							size='small'
+																							type='primary'
+																							ghost
+																							icon={<ThunderboltOutlined />}
+																							disabled={readOnly}
+																							onClick={() => setFillGenTarget({q, rIdx})}
+																						>
+																							可视化填空排版
+																						</Button>
+																						<Button
+																							size='small'
+																							icon={<EditOutlined />}
+																							disabled={readOnly}
+																							onClick={() => onEditRegionText(q.id, rIdx)}
+																						>
+																							{rcfg.content_html.trim() ? '编辑本区题干/填空' : '添加本区题干/填空'}
+																						</Button>
+																					</>
+																				)}
 																				<Upload
 																					disabled={readOnly}
 																					accept='image/*'

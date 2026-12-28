@@ -41,7 +41,7 @@ import {
 	questionNumberStr,
 } from './questionNumbers';
 import {ScoringPointsEditor, summarizeScoringPoints, validateScoringPoints} from './ScoringPointsEditor';
-import {initialSubjectiveRegion} from './sheetRegions';
+import {columnBounds, fitLineModeHeightMm, initialSubjectiveRegion} from './sheetRegions';
 
 const {Text} = Typography;
 
@@ -252,7 +252,7 @@ export function AddSubjectiveModal({
 				anchor_y: 100,
 			};
 			const pos = starter || fallback;
-			const reg: Region = {
+			const baseReg: Region = {
 				page: pos.page,
 				x: pos.x,
 				y: pos.y,
@@ -269,6 +269,28 @@ export function AddSubjectiveModal({
 				show_number: dr.showNumber,
 				note: dr.note.trim(),
 				content_html: '',
+			};
+			const fittedHeight = dr.style === 'line'
+				? fitLineModeHeightMm(
+					virtualTemplate,
+					{
+						number: parsedNum,
+						note: dr.note.trim(),
+						show_number: dr.showNumber,
+						style: 'line',
+						lines: dr.lines,
+						line_spacing: dr.lineSpacing,
+						line_fill: dr.lineFill,
+					},
+					pos.width,
+					undefined,
+					Math.max(12, columnBounds(virtualTemplate, pos.page, pos.x + (pos.width / 2)).bottom - pos.y),
+				)
+				: pos.height;
+			const reg: Region = {
+				...baseReg,
+				height: fittedHeight,
+				min_height: fittedHeight,
 			};
 			builtRegions.push(reg);
 			virtualTemplate = {
@@ -447,21 +469,19 @@ export function AddSubjectiveModal({
 										<Checkbox checked={dr.lineFill} onChange={e => updateDraftRegion(idx, {lineFill: e.target.checked})}>
 											铺满底层横线
 										</Checkbox>
-										{dr.lineFill && (
-											<span className='subj-inline-field'>
-												<span className='subj-inline-label'>行距</span>
-												<InputNumber
-													size='small'
-													min={5}
-													max={20}
-													step={0.5}
-													style={{width: 64}}
-													value={dr.lineSpacing}
-													onChange={v => v !== null && updateDraftRegion(idx, {lineSpacing: v})}
-												/>
-												<span className='subj-inline-unit'>mm</span>
-											</span>
-										)}
+										<span className='subj-inline-field'>
+											<span className='subj-inline-label'>行距</span>
+											<InputNumber
+												size='small'
+												min={5}
+												max={20}
+												step={0.5}
+												style={{width: 64}}
+												value={dr.lineSpacing}
+												onChange={v => v !== null && updateDraftRegion(idx, {lineSpacing: v})}
+											/>
+											<span className='subj-inline-unit'>mm</span>
+										</span>
 										<span className='subj-inline-field'>
 											<span className='subj-inline-label'>{dr.lineFill ? '参考' : '行数'}</span>
 											<InputNumber

@@ -217,7 +217,7 @@
 .paper-scroll{position:relative;overflow:auto;max-height:75vh;background:#e4e9f1;padding:16px}
 .paper-scroll.is-syncing::before{content:'';position:sticky;top:0;left:0;display:block;width:100%;height:2px;background:linear-gradient(90deg,transparent,#0866ff,transparent);animation:paper-sync-pulse 1.1s ease-in-out infinite;z-index:3}
 @keyframes paper-sync-pulse{0%{opacity:.25}50%{opacity:1}100%{opacity:.25}}
-.paper-svg{display:block;min-width:450px;width:100%;box-shadow:0 4px 16px rgba(15,23,42,.12);touch-action:none;outline:none}.paper-svg.drawing{cursor:crosshair}
+.paper-svg{display:block;min-width:450px;width:100%;box-shadow:0 4px 16px rgba(15,23,42,.12);touch-action:none;outline:none;user-select:none;-webkit-user-select:none}.paper-svg.drawing{cursor:crosshair}
 .paper-draggable-box{transition:stroke .12s ease,fill .12s ease}
 .paper-draggable-box:hover{stroke:#60a5fa;fill:#0866ff08}
 .region-editor{padding:12px 0;border-bottom:1px solid #e3e7ed}.region-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}.region-grid .ant-input-number{width:100%}.region-grid label{font-size:13px;color:#434343}

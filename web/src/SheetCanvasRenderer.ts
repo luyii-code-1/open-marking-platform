@@ -1344,26 +1344,293 @@ function drawForbiddenRegions(ctx: CanvasRenderingContext2D, template: Template,
 	ctx.restore();
 }
 
-function drawOsdGuides(ctx: CanvasRenderingContext2D, template: Template, page: number) {
-	const bounds = allColumnBounds(template, page);
-	ctx.save();
-	ctx.strokeStyle = '#1677ff88';
-	ctx.lineWidth = 0.25;
-	ctx.setLineDash([1.5, 1.0]);
-	for (const col of bounds) {
-		ctx.strokeRect(col.left, col.top, col.width, SHEET_BODY_BOTTOM - col.top);
+function drawOsdTag(
+	ctx: CanvasRenderingContext2D,
+	text: string,
+	x: number,
+	y: number,
+	bg: string,
+	fontMm = 2.1,
+	maxW?: number,
+) {
+	let estUnits = 0;
+	for (const ch of text) {
+		estUnits += (ch.codePointAt(0) ?? 0) > 0x7f ? 1.02 : 0.56;
 	}
 
-	ctx.setLineDash([]);
-	const bits = encodePageBits(template, page);
-	const label = `OSD · ${template.paper} 第${page}/${template.sides || 1}面 · ${bits.join('')}`;
-	ctx.fillStyle = 'rgba(22, 119, 255, 0.9)';
-	ctx.fillRect(14, 10.6, Math.min(130, (label.length * 1.45) + 6), 3.6);
+	const rawW = (estUnits * fontMm) + 1.8;
+	const boxW = maxW ? Math.min(rawW, maxW) : rawW;
+	const boxH = fontMm * 1.52;
+	ctx.fillStyle = bg;
+	ctx.fillRect(x, y, boxW, boxH);
 	ctx.fillStyle = '#ffffff';
-	ctx.font = '600 2.1px monospace';
-	ctx.textAlign = 'left';
-	ctx.textBaseline = 'middle';
-	ctx.fillText(label, 15.5, 12.4);
+	drawCrispText(ctx, text, x + 0.9, y + (boxH / 2), fontMm, 700, 'sans-serif', 'left', 'middle', Math.max(2, boxW - 1.4));
+}
+
+function drawOsdGuides(ctx: CanvasRenderingContext2D, template: Template, page: number) {
+	const widthMm = template.paper === 'A3' ? 420 : 210;
+	const heightMm = 297;
+	const extended = template as Template & {
+		fiducial_mode?: string;
+		positioning_markers?: Array<{id: string; x_mm: number; y_mm: number; role?: string}>;
+	};
+	const extPage = template.external_sheet?.pages?.[String(page)];
+	const isExternal = Boolean(extPage?.anchors?.length || extended.fiducial_mode === 'anchors');
+	const mode = extended.fiducial_mode || (isExternal ? 'anchors' : isV4(template) ? 'v4' : 'legacy');
+	const bits = !isExternal && mode === 'v4' ? encodePageBits(template, page) : null;
+
+	ctx.save();
+
+	// 1. Column bounds (native cards)
+	if (!isExternal) {
+		const bounds = allColumnBounds(template, page);
+		ctx.strokeStyle = 'rgba(22, 119, 255, 0.45)';
+		ctx.lineWidth = 0.25;
+		ctx.setLineDash([1.5, 1.0]);
+		for (const col of bounds) {
+			ctx.strokeRect(col.left, col.top, col.width, SHEET_BODY_BOTTOM - col.top);
+		}
+
+		ctx.setLineDash([]);
+	}
+
+	// 2. Positioning markers (external anchors / simple_5pt / V4 / legacy corners)
+	if (extPage?.anchors?.length) {
+		extPage.anchors.forEach((anchor, idx) => {
+			ctx.fillStyle = 'rgba(14, 165, 233, 0.08)';
+			ctx.fillRect(anchor.x, anchor.y, anchor.width, anchor.height);
+			ctx.strokeStyle = '#0284c7';
+			ctx.lineWidth = 0.45;
+			ctx.setLineDash([1.3, 0.8]);
+			ctx.strokeRect(anchor.x, anchor.y, anchor.width, anchor.height);
+			ctx.setLineDash([]);
+			const tagY = anchor.y >= 6 ? anchor.y - 3.5 : anchor.y + anchor.height + 0.5;
+			drawOsdTag(ctx, `A${idx + 1}`, anchor.x, tagY, 'rgba(2, 132, 199, 0.86)', 2.0);
+		});
+	} else if (extended.positioning_markers?.length) {
+		for (const m of extended.positioning_markers) {
+			const isOrient = m.role === 'orientation' || m.id === 'OR';
+			ctx.strokeStyle = isOrient ? '#d97706' : '#059669';
+			ctx.lineWidth = 0.4;
+			ctx.setLineDash([1.1, 0.7]);
+			ctx.strokeRect(m.x_mm - 3.2, m.y_mm - 3.2, 6.4, 6.4);
+			ctx.setLineDash([]);
+			const tagY = m.y_mm < 20 ? m.y_mm + 3.8 : m.y_mm - 7.0;
+			drawOsdTag(ctx, m.id, Math.max(1, m.x_mm - 3.2), tagY, isOrient ? 'rgba(217,119,6,0.88)' : 'rgba(5,150,105,0.84)', 2.0);
+		}
+	} else if (mode === 'simple_5pt') {
+		const pts = [
+			{
+				id: 'TL', x: 7, y: 7, orient: false,
+			},
+			{
+				id: 'TR', x: widthMm - 7, y: 7, orient: false,
+			},
+			{
+				id: 'BL', x: 7, y: heightMm - 7, orient: false,
+			},
+			{
+				id: 'BR', x: widthMm - 7, y: heightMm - 7, orient: false,
+			},
+			{
+				id: 'OR', x: widthMm / 2, y: 7, orient: true,
+			},
+		];
+		for (const p of pts) {
+			ctx.strokeStyle = p.orient ? '#d97706' : '#059669';
+			ctx.lineWidth = 0.45;
+			ctx.setLineDash([1.1, 0.7]);
+			ctx.strokeRect(p.x - 3.2, p.y - 3.2, 6.4, 6.4);
+			ctx.setLineDash([]);
+			const tagY = p.y < 20 ? p.y + 3.8 : p.y - 7.0;
+			drawOsdTag(ctx, p.id, Math.max(1, p.x - 3.2), tagY, p.orient ? 'rgba(217,119,6,0.88)' : 'rgba(5,150,105,0.84)', 2.0);
+		}
+	} else if (!isV4(template)) {
+		const corners = [
+			{id: 'TL', x: 7, y: 7},
+			{id: 'TR', x: widthMm - 7, y: 7},
+			{id: 'BL', x: 7, y: heightMm - 7},
+			{id: 'BR', x: widthMm - 7, y: heightMm - 7},
+		];
+		for (const c of corners) {
+			ctx.strokeStyle = '#059669';
+			ctx.lineWidth = 0.4;
+			ctx.setLineDash([1.1, 0.7]);
+			ctx.strokeRect(c.x - 3.2, c.y - 3.2, 6.4, 6.4);
+			ctx.setLineDash([]);
+		}
+	}
+
+	// 3. Gray calibration strip boxes (V3/V4 native)
+	if (!isExternal && manualBinding(template)) {
+		const grayTopY = isV4(template) ? heightMm - 4.6 - 1.5 : 6.0;
+		ctx.strokeStyle = '#0284c7';
+		ctx.lineWidth = 0.28;
+		for (let i = 0; i < 5; i++) {
+			ctx.strokeRect(widthMm - 44 + (i * 5) - 0.2, grayTopY - 0.2, 4.4, 1.9);
+		}
+
+		ctx.fillStyle = '#0369a1';
+		drawCrispText(ctx, '灰度校准', widthMm - 44, grayTopY - 1.0, 1.85, 700, 'sans-serif', 'left', 'alphabetic');
+	}
+
+	// 4. Candidate number grid (front page, non-statistics)
+	if (page === 1 && !template.statistics_sheet && !(template.statistics_mode && template.candidate_enabled === false)) {
+		if (extPage?.candidate?.length) {
+			const allCells = extPage.candidate.flat();
+			if (allCells.length > 0) {
+				const minX = Math.min(...allCells.map(c => c.x));
+				const minY = Math.min(...allCells.map(c => c.y));
+				const maxX = Math.max(...allCells.map(c => c.x + c.width));
+				const maxY = Math.max(...allCells.map(c => c.y + c.height));
+				ctx.strokeStyle = '#0284c7';
+				ctx.lineWidth = 0.4;
+				ctx.strokeRect(minX - 0.8, minY - 0.8, (maxX - minX) + 1.6, (maxY - minY) + 1.6);
+				drawOsdTag(ctx, '考号采样区', minX - 0.8, Math.max(0.6, minY - 4.5), 'rgba(2,132,199,0.88)', 2.0);
+				ctx.setLineDash([0.7, 0.5]);
+				ctx.lineWidth = 0.22;
+				for (const col of extPage.candidate) {
+					for (const cell of col) {
+						ctx.strokeRect(cell.x, cell.y, cell.width, cell.height);
+					}
+				}
+
+				ctx.setLineDash([]);
+			}
+		} else {
+			const count = Math.max(1, Math.min(11, template.candidate_length || 9));
+			const styled = printStyleEnabled(template);
+			const stdNotices = noticeEnabled(template);
+			const top = styled || stdNotices || template.statistics_layout === 1 ? 35 : 41;
+			const bottom = 94;
+			const titleBottom = top === 35 ? 43 : 47;
+			const writeBottom = top === 35 ? 52 : 53;
+			const tableLeft = 15;
+			const tableRight = 15 + (count * 6);
+			ctx.fillStyle = 'rgba(14, 165, 233, 0.04)';
+			ctx.fillRect(tableLeft, top, tableRight - tableLeft, bottom - top);
+			ctx.strokeStyle = '#0284c7';
+			ctx.lineWidth = 0.4;
+			ctx.strokeRect(tableLeft, top, tableRight - tableLeft, bottom - top);
+			ctx.strokeRect(tableLeft, titleBottom, tableRight - tableLeft, writeBottom - titleBottom);
+			drawOsdTag(ctx, '考号采样区', tableLeft, top - 3.6, 'rgba(2,132,199,0.88)', 2.0);
+			ctx.strokeStyle = 'rgba(2, 132, 199, 0.45)';
+			ctx.lineWidth = 0.2;
+			ctx.setLineDash([0.7, 0.5]);
+			for (let col = 0; col < count; col++) {
+				const cx = 18 + (col * 6);
+				for (let digit = 0; digit < 10; digit++) {
+					const cy = 57 + (digit * 3.5);
+					ctx.strokeRect(cx - 1.85, cy - 1.25, 3.7, 2.5);
+				}
+			}
+
+			ctx.setLineDash([]);
+		}
+	}
+
+	// 5. Absent mark box (front page, non-statistics)
+	if (page === 1 && !template.statistics_sheet && !template.statistics_mode) {
+		const ab = extPage?.absent
+			? {
+				x: extPage.absent.x, y: extPage.absent.y, w: extPage.absent.width, h: extPage.absent.height,
+			}
+			: (() => {
+				const [ax, ay] = absentPosition(template);
+				return {
+					x: ax - 2, y: ay - 1.5, w: 4, h: 3,
+				};
+			})();
+		ctx.fillStyle = 'rgba(100, 116, 139, 0.08)';
+		ctx.fillRect(ab.x - 0.3, ab.y - 0.3, ab.w + 0.6, ab.h + 0.6);
+		ctx.strokeStyle = '#64748b';
+		ctx.lineWidth = 0.35;
+		ctx.setLineDash([0.8, 0.5]);
+		ctx.strokeRect(ab.x - 0.3, ab.y - 0.3, ab.w + 0.6, ab.h + 0.6);
+		ctx.setLineDash([]);
+		drawOsdTag(ctx, '缺考格', ab.x + ab.w + 0.8, ab.y + ((ab.h - 3.0) / 2), 'rgba(71,85,105,0.8)', 1.9);
+	}
+
+	// 6. Objective & Subjective detailed regions
+	for (const q of template.questions) {
+		const totalParts = q.regions.length;
+		q.regions.forEach((r, idx) => {
+			if (r.page !== page) {
+				return;
+			}
+
+			if (q.type === 'subjective') {
+				ctx.fillStyle = 'rgba(37, 99, 235, 0.04)';
+				ctx.fillRect(r.x, r.y, r.width, r.height);
+				ctx.strokeStyle = '#2563eb';
+				ctx.lineWidth = 0.5;
+				ctx.setLineDash([2.0, 1.2]);
+				ctx.strokeRect(r.x, r.y, r.width, r.height);
+				ctx.setLineDash([]);
+				const partPart = totalParts > 1 ? ` (${idx + 1}/${totalParts})` : '';
+				const ptsPart = q.points > 0 ? ` · ${q.points}分` : '';
+				const spPart = q.scoring_points?.length ? ` · ${q.scoring_points.length}采分点` : '';
+				drawOsdTag(ctx, `切题 Q${q.number}${partPart}${ptsPart}${spPart}`, r.x + 0.7, r.y + 0.7, 'rgba(37,99,235,0.88)', 2.2, Math.max(10, r.width - 1.4));
+				return;
+			}
+
+			ctx.fillStyle = 'rgba(2, 132, 199, 0.03)';
+			ctx.fillRect(r.x, r.y, r.width, r.height);
+			ctx.strokeStyle = '#0284c7';
+			ctx.lineWidth = 0.25;
+			ctx.strokeRect(r.x, r.y, r.width, r.height);
+
+			if (q.external_options?.length) {
+				ctx.strokeStyle = 'rgba(5, 150, 105, 0.72)';
+				ctx.lineWidth = 0.28;
+				for (const opt of q.external_options) {
+					ctx.strokeRect(opt.x, opt.y, opt.width, opt.height);
+				}
+			} else if ((q.choice_style as string | undefined) === 'statistics' || template.statistics_sheet) {
+				ctx.strokeStyle = 'rgba(2, 132, 199, 0.65)';
+				ctx.lineWidth = 0.26;
+				const count = Math.max(2, q.options || 4);
+				for (let i = 0; i < count; i++) {
+					const bx = r.x + 9 + ((i % 13) * 13.5);
+					const by = r.y + 10 + (Math.floor(i / 13) * 7);
+					ctx.beginPath();
+					ctx.arc(bx, by, 1.8, 0, Math.PI * 2);
+					ctx.stroke();
+				}
+			} else {
+				const centers = choiceCenters(q, r);
+				const hw = q.choice_style === 'bracket' ? 3.8 : 2.0;
+				const hh = q.choice_style === 'compact' ? 1.15 : 1.45;
+				ctx.strokeStyle = 'rgba(2, 132, 199, 0.65)';
+				ctx.lineWidth = 0.24;
+				for (const item of centers) {
+					ctx.strokeRect(item.x - hw, item.y - hh, hw * 2, hh * 2);
+				}
+			}
+		});
+	}
+
+	// 7. Compact non-overlapping HUD badge
+	const modeLabel = mode === 'simple_5pt' ? '五点定位' : mode === 'anchors' ? '锚点兼容' : mode === 'v4' ? '多点定位' : '四角定位';
+	const hudW = 76;
+	const hudH = 11.2;
+	const hudX = widthMm - hudW - 5.5;
+	const hudY = heightMm - hudH - 12.2;
+	ctx.fillStyle = 'rgba(15, 23, 42, 0.84)';
+	ctx.fillRect(hudX, hudY, hudW, hudH);
+	ctx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
+	ctx.lineWidth = 0.4;
+	ctx.strokeRect(hudX, hudY, hudW, hudH);
+	ctx.fillStyle = '#7dd3fc';
+	drawCrispText(ctx, `OSD · ${modeLabel} · ${template.paper} 第${page}/${template.sides || 1}面`, hudX + 2.4, hudY + 3.6, 2.2, 700, 'sans-serif', 'left', 'middle');
+	ctx.fillStyle = '#cbd5e1';
+	const line2 = bits
+		? `20-bit: ${bits.join('')}`
+		: isExternal
+			? `兼容锚点: ${extPage?.anchors?.length || 0} 处`
+			: `参考模式: ${modeLabel}`;
+	drawCrispText(ctx, line2, hudX + 2.4, hudY + 7.8, 2.0, 400, 'monospace', 'left', 'middle');
+
 	ctx.restore();
 }
 

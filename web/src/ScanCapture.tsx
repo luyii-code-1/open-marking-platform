@@ -3,6 +3,7 @@ import {
 	Alert,
 	App,
 	Card,
+	Checkbox,
 	Empty,
 	InputNumber,
 	Modal,
@@ -51,6 +52,7 @@ export function ScanCapture({groupId, selectedGroup: externalGroup, onGroupChang
 	const [localBatch, setLocalBatch] = useState(externalBatch || ''),
 		selectedId = externalBatch ?? localBatch,
 		[status, setStatus] = useState<string>(),
+		[showArchived, setShowArchived] = useState(false),
 		[saving, setSaving] = useState(false);
 	const [gradeScope, setGradeScope] = useState<{groupId: string; gradeId: string}>();
 	const [createOpen, setCreateOpen] = useState(false),
@@ -90,8 +92,24 @@ export function ScanCapture({groupId, selectedGroup: externalGroup, onGroupChang
 	const selectedGrade = gradeIds.includes(requestedGrade) ? requestedGrade : '';
 	const gradeName = (id: string) => grades.data.find(g => g.id === id)?.name || '';
 	const batchGradeName = (row: Row) => row.statistics_grade_name || gradeName(row.statistics_grade_id);
+	const archivedProjectIds = new Set(projects.data.filter(p => p.exam_status === 'archived').map(p => String(p.id)));
+	const archivedGroupIds = new Set(
+		groups.data
+			.filter(g => {
+				const subj = subjects.data.find(s => s.id === g.subject_id);
+				return Boolean(subj && archivedProjectIds.has(String(subj.project_id)));
+			})
+			.map(g => String(g.id)),
+	);
 	const workflowBatches = new Map<string, Row>((workflow.data.batches || []).map((b: Row) => [b.id, b]));
-	const rows = batches.data.map(b => ({...b, ...workflowBatches.get(b.id)})).filter(b => (!group || b.group_id === group) && (!status || b.status === status) && (!selectedGrade || b.statistics_grade_id === selectedGrade));
+	const rows = batches.data
+		.map(b => ({...b, ...workflowBatches.get(b.id)}))
+		.filter(b =>
+			(!group || b.group_id === group)
+			&& (!status || b.status === status)
+			&& (!selectedGrade || b.statistics_grade_id === selectedGrade)
+			&& (groupId || showArchived || !archivedGroupIds.has(String(b.group_id)) || b.group_id === group || b.id === selectedId),
+		);
 	const label = (id: string) => cardScopeLabel(groups.data.find(g => g.id === id), subjects.data, projects.data, grades.data);
 	const routeLocation = readLocation(window.location.hash);
 	const routeBatchId = groupId && routeLocation.groupId === groupId ? routeLocation.correction?.batchId : undefined;
@@ -200,7 +218,14 @@ export function ScanCapture({groupId, selectedGroup: externalGroup, onGroupChang
 		<ErrorNotice error={projects.error || groups.error || subjects.error || grades.error || batches.error} retry={batches.reload}/>
 		{!selected
 			? <Card title={<Space wrap>扫描记录{gradeIds.map(id => gradeName(id) && <Tag color='blue' key={id}>{gradeName(id)}</Tag>)}</Space>} extra={<Space wrap><Button onClick={() => download(`/exports/scans?${new URLSearchParams({...group ? {group_id: group} : {}, ...selectedGrade ? {statistics_grade_id: selectedGrade} : {}, ...status ? {status} : {}})}`, '扫描记录.csv').catch(e => message.error(e.message))}>导出记录</Button><Button icon={<ReloadOutlined/>} onClick={batches.reload}>刷新</Button><Button type='primary' disabled={saving || !currentGroup || !currentProject || !!currentGroup.frozen} loading={saving && !createOpen} onClick={openImport}>导入扫描图像</Button></Space>}>
-				<div className='scan-filters'>{!groupId && <HierarchyPicker value={group} grades={grades.data} allowClear statisticsUnits onChange={setGroup}/>}
+				<div className='scan-filters'>{!groupId && <HierarchyPicker value={group} grades={grades.data} allowClear statisticsUnits includeArchived={showArchived} showArchivedToggle={false} onChange={setGroup}/>}
+					{!groupId && (archivedGroupIds.size > 0 || showArchived) && <Checkbox checked={showArchived} onChange={e => {
+						const next = e.target.checked;
+						setShowArchived(next);
+						if (!next && group && archivedGroupIds.has(group)) {
+							setGroup('');
+						}
+					}}>显示已归档</Checkbox>}
 					{!!gradeIds.length && <TagPicker compact allowClear aria-label='扫描年级' clearLabel='全部年级' value={selectedGrade} disabled={saving}
 						options={gradeIds.map(id => ({value: id, label: gradeName(id) || '年级'}))} onChange={id => setGradeScope({groupId: group, gradeId: id || ''})}/>}
 					<TagPicker compact allowClear clearLabel='全部状态' value={status} onChange={setStatus} options={['front', 'frozen', 'paired'].map(value => ({value, label: describeStatus(value)}))}/></div>

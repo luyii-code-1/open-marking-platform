@@ -15,6 +15,10 @@ const {
   compatibleGeometryKey,
   compatibleFaceStatus,
   compatibleTrialBlockers,
+  normalizeSnapshotBranch,
+  formatReleaseBadge,
+  isProjectArchived,
+  canExportTeacherPrintPdf,
 } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
 
 const publishedNative = {
@@ -148,4 +152,61 @@ assert.equal(blockers.length, 1)
 assert.equal(blockers[0].page, 2)
 assert.match(blockers[0].reason, /背面/)
 
-console.log('Template workflow passed: version badges, banners, PDF exportability, face statuses and cross-side trial blockers')
+// Dual-line snapshot normalization & release badge helpers
+assert.equal(normalizeSnapshotBranch('release', 'manual'), 'release')
+assert.equal(normalizeSnapshotBranch('draft', 'publish'), 'draft')
+assert.equal(normalizeSnapshotBranch('main', 'save'), 'draft')
+assert.equal(normalizeSnapshotBranch('main', 'merge_release'), 'release')
+assert.equal(normalizeSnapshotBranch(undefined, 'submit'), 'release')
+assert.equal(normalizeSnapshotBranch(undefined, 'approve'), 'release')
+assert.equal(normalizeSnapshotBranch(undefined, 'adopt'), 'release')
+assert.equal(normalizeSnapshotBranch('feature-1', 'fork'), 'draft')
+
+const relPublished = formatReleaseBadge({
+  branch: 'release',
+  trigger: 'merge_release',
+  release_state: { review_status: 'published', revision: 2, export_count: 3 },
+})
+assert.equal(relPublished.isRelease, true)
+assert.equal(relPublished.statusLabel, '已发布')
+assert.equal(relPublished.statusColor, 'green')
+assert.equal(relPublished.revisionLabel, 'R2')
+assert.equal(relPublished.exportCount, 3)
+
+const relPending = formatReleaseBadge({
+  branch: 'release',
+  trigger: 'merge_release',
+  review_status: 'pending_review',
+})
+assert.equal(relPending.statusLabel, '待审查')
+assert.equal(relPending.statusColor, 'processing')
+
+const relSuperseded = formatReleaseBadge({
+  branch: 'release',
+  trigger: 'publish',
+  status_label: '已替代',
+  review_status: 'superseded',
+  revision: 1,
+})
+assert.equal(relSuperseded.statusLabel, '已替代')
+assert.equal(relSuperseded.revisionLabel, 'R1')
+
+const draftBadge = formatReleaseBadge({ branch: 'draft', trigger: 'manual' })
+assert.equal(draftBadge.isRelease, false)
+assert.equal(draftBadge.exportCount, 0)
+
+// Archive detection & teacher print PDF eligibility
+assert.equal(isProjectArchived({ exam_status: 'archived' }), true)
+assert.equal(isProjectArchived({ exam_status_mode: 'archived' }), true)
+assert.equal(isProjectArchived({ exam_status: 'in_progress' }), false)
+assert.equal(isProjectArchived(null), false)
+
+assert.equal(canExportTeacherPrintPdf({ status: 'draft', canEdit: true }), true)
+assert.equal(canExportTeacherPrintPdf({ status: 'approved', canEdit: false, management: true }), true)
+assert.equal(canExportTeacherPrintPdf({ status: 'approved', canEdit: false, canSelfPublish: true }), true)
+assert.equal(canExportTeacherPrintPdf({ status: 'superseded', canEdit: true, management: true }), false)
+assert.equal(canExportTeacherPrintPdf({ status: 'draft', canEdit: true, externalSheet: { mode: 'completed' } }), false)
+assert.equal(canExportTeacherPrintPdf({ status: 'draft', canEdit: true, externalSheet: { mode: 'blank' } }), true)
+assert.equal(canExportTeacherPrintPdf({ status: 'draft', canEdit: false, management: false }), false)
+
+console.log('Template workflow passed: version badges, banners, PDF exportability, dual-line helpers, archive filter and teacher export eligibility')

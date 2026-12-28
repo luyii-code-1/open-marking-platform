@@ -5,6 +5,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from .db import connect, get, objects, put
 from .dependencies import admin, user
+from .exam_status import project_views
 from .student_import import read_file
 from .class_memberships import teaching_subjects
 from .subject_scope import covers_subject, subject_labels
@@ -514,7 +515,7 @@ class _WorkspaceRoster:
         return sorted(rows, key=lambda row: (row['candidate_number'], row['name'], row['id']))
 
 
-def build_teacher_workspace(db, user_id: str) -> dict:
+def build_teacher_workspace(db, user_id: str, *, include_archived: bool = True) -> dict:
     """Build teaching classes, permission-scoped classes, student counts, and exam history for the signed-in teacher."""
     from .school import entity_school_tags, group_students
     from .visibility import result_groups
@@ -528,7 +529,11 @@ def build_teacher_workspace(db, user_id: str) -> dict:
     visible_classes_by_id = {cid: ctx.classes_by_id[cid] for cid in roster.visible}
 
     visible_group_ids = result_groups(db, user_id, ctx=ctx) if visible_classes_by_id else set()
-    subjects_by_id = {s['id']: s for s in objects(db, 'subjects')}
+    all_projects = objects(db, 'projects')
+    all_subjects_list = objects(db, 'subjects')
+    all_groups_list = objects(db, 'groups')
+    project_view_map = {p['id']: p for p in project_views(db, all_projects, all_subjects_list, all_groups_list)}
+    subjects_by_id = {s['id']: s for s in all_subjects_list}
     submissions = objects(db, 'submissions') if visible_group_ids else []
     subs_by_group: dict[str, list[dict]] = {}
     for sub in submissions:
@@ -538,7 +543,7 @@ def build_teacher_workspace(db, user_id: str) -> dict:
 
     from .conversion_bindings import resolve as resolve_conversion
     cards_by_project: dict[str, list[dict]] = {}
-    for card in objects(db, 'groups'):
+    for card in all_groups_list:
         if not card.get('template_id') or card['id'] not in visible_group_ids:
             continue
         subj = subjects_by_id.get(card.get('subject_id'))
@@ -589,8 +594,13 @@ def build_teacher_workspace(db, user_id: str) -> dict:
     exams_by_class: dict[str, list[dict]] = {cid: [] for cid in visible_classes_by_id}
     recent_exams: list[dict] = []
     published_exams: list[dict] = []
-    for project in reversed(objects(db, 'projects')):
+    for project in reversed(all_projects):
         if project.get('category') == 'statistics':
+            continue
+        pview = project_view_map.get(project['id'], {})
+        exam_status = pview.get('exam_status', 'in_progress')
+        exam_status_mode = pview.get('exam_status_mode', 'auto')
+        if not include_archived and exam_status == 'archived':
             continue
         project_cards = cards_by_project.get(project['id'])
         if not project_cards:
@@ -608,6 +618,8 @@ def build_teacher_workspace(db, user_id: str) -> dict:
             exams_by_class[cid].append({
                 'project_id': project['id'],
                 'project_name': project.get('name') or '',
+                'exam_status': exam_status,
+                'exam_status_mode': exam_status_mode,
                 'card_count': len(cls_cards),
                 'cards': [
                     {
@@ -631,6 +643,8 @@ def build_teacher_workspace(db, user_id: str) -> dict:
             exam = {
                 'project_id': project['id'],
                 'project_name': project.get('name') or '',
+                'exam_status': exam_status,
+                'exam_status_mode': exam_status_mode,
                 'classes': [
                     {
                         'id': cid,
@@ -773,15 +787,15 @@ def my_permissions(current=Depends(user)):
 
 
 @router.get('/my-workspace')
-def my_workspace(current=Depends(user)):
+def my_workspace(include_archived: bool = True, current=Depends(user)):
     from .cache import cached_json
 
     def _compute():
         with connect() as db:
             db.execute('BEGIN')
-            return build_teacher_workspace(db, current['id'])
+            return build_teacher_workspace(db, current['id'], include_archived=include_archived)
 
-    return cached_json('my-workspace-v1', current['id'], _MY_WORKSPACE_DOMAINS, 60, _compute, min_fresh_seconds=5)
+    return cached_json('my-workspace-v2', f"{current['id']}:{int(include_archived)}", _MY_WORKSPACE_DOMAINS, 60, _compute, min_fresh_seconds=5)
 
 
 @router.get('/my-workspace/classes/{class_id}/students')

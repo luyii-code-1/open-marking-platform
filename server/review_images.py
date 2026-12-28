@@ -108,6 +108,28 @@ def proxy(identifier,index,version,current):
     return proxy_for(rows,index,version)
 
 
+def _prefetch_sources(rec, current):
+    from .review import authorize_prefetch_record
+    from .review_pools import assignment_for_question, pool_questions
+    with connect() as db:
+        submission, template, question, assignment = authorize_prefetch_record(db, rec, current)
+        members = pool_questions(template, assignment) if assignment else [question]
+        answer = get(db, rec.get('answer_slice_id'), 'answer-slices')
+        if len(members) > 1:
+            answer = None
+        return answer_sources(db, submission, template, question, answer, member_questions=members)
+
+
+def prefetch_manifest(rec, current):
+    mode, rows = _prefetch_sources(rec, current)
+    return manifest_for(mode, rows, f"/tasks/prefetch/{rec['token']}")
+
+
+def prefetch_proxy(rec, index, version, current):
+    _, rows = _prefetch_sources(rec, current)
+    return proxy_for(rows, index, version)
+
+
 def proxy_for(rows,index,version):
     unique=list({(ros_review_images.crop_id(r) if r.get('ros_scan_only') else r['relative'], r['sha256']):r for r in rows}.values())
     if index<0 or index>=len(unique):raise HTTPException(404,'题图不存在')

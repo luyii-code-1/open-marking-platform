@@ -137,20 +137,29 @@ def process_page(identifier,ownership=None):
             from .statistics_sheet import uses_candidate_number
             group = get(db, batch['group_id'], 'groups')
             auto_diag = None
-            if page.get('review_upload') and page['side'] == 'front' and uses_candidate_number(template):
-                raw_cand = str(candidate or '').strip()
+            anomaly_flags = []
+            if page['side'] == 'front' and not page.get('excluded') and uses_candidate_number(template):
+                raw_cand = str(effective_candidate or '').strip()
                 if not raw_cand or set(raw_cand) <= {'?'}:
                     auto_diag = '准考证号未填涂（识读为空）'
+                    anomaly_flags.append('candidate_blank')
                 elif '?' in raw_cand or not valid_scan_number(raw_cand, template):
                     auto_diag = f'准考证号缺填或位数不符（当前识读：{raw_cand}）'
+                    anomaly_flags.append('candidate_invalid')
                 elif group:
                     idx = scanner_student_index(db, group)
                     if raw_cand not in idx:
                         auto_diag = f'准考证号 {raw_cand} 未在全校学生库中匹配到'
+                        anomaly_flags.append('candidate_not_in_school')
                     elif idx[raw_cand] is None:
                         auto_diag = f'准考证号 {raw_cand} 对应多名学生档案，请核对'
+                        anomaly_flags.append('candidate_ambiguous')
                     else:
                         matched_student = idx[raw_cand]
+                        from .scan_identity import subject_selection_issue
+                        if sel_issue := subject_selection_issue(db, group, matched_student):
+                            auto_diag = sel_issue
+                            anomaly_flags.append('missing_subject_tag')
                         subject_id = group.get('subject_id')
                         subject_gids = [g['id'] for g in find(db, 'groups', subject_id=subject_id)] if subject_id else [group['id']]
                         occupied = next(
@@ -162,8 +171,12 @@ def process_page(identifier,ownership=None):
                         if occupied:
                             occ_name = (occupied.get('student_snapshot') or {}).get('name') or matched_student.get('name') or raw_cand
                             auto_diag = f'准考证号 {raw_cand}（{occ_name}）已有入库答卷（疑似重复扫描或他人误涂考号易名登记）'
+                            anomaly_flags.append('duplicate_candidate')
             if auto_diag:
                 page['auto_diagnosis'] = auto_diag
+                page['status'] = 'needs_review'
+            if anomaly_flags:
+                page['anomaly_flags'] = list(dict.fromkeys([*(page.get('anomaly_flags') or []), *anomaly_flags]))
             put(db,'pages',page)
             if page.get('review_upload'):
                 for exc in find(db, 'exceptions', page_id=identifier, status='open'):
@@ -182,10 +195,10 @@ def process_page(identifier,ownership=None):
                         put(db, 'exceptions', exc)
             from .anomalies import check_candidate
             check_candidate(db,page)
-            if page['side'] == 'front' and not page.get('excluded') and not page.get('review_upload') and valid_scan_number(candidate, template):
+            if page['side'] == 'front' and not page.get('excluded') and valid_scan_number(effective_candidate, template):
                 if group and not group.get('frozen') and group.get('template_id') == template['id']:
                     from .school import enroll_students_in_group
-                    student = scanner_student_index(db, group).get(candidate)
+                    student = scanner_student_index(db, group).get(effective_candidate)
                     if student:
                         enroll_students_in_group(db, group, [student], None)
     from .scan_files import discard_original_image

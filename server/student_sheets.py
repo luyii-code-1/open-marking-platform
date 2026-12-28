@@ -77,7 +77,7 @@ def _expected_source_kind(page: dict) -> str | None:
 
 def _resolve_student_identity(db, group: dict, student_id: str, subs: list[dict], allowed_classes: set[str] | None, subject: str):
     live = bool(group.get('grade_id') and not group.get('frozen'))
-    student_rec = get(db, student_id, 'students')
+    student_rec = get(db, student_id, 'students') if student_id else None
     classes = {c['id']: c for c in find(db, 'classes')}
 
     def authorized_class(class_id):
@@ -243,6 +243,7 @@ def student_answer_sheet(group_id: str, student_id: str, current=Depends(_sheet_
                     'image_url': f"/api/v1/analysis/groups/{group_id}/students/{student_id}/answer-sheet/pages/{page['id']}",
                     'recognition_osd': page.get('recognition_osd'),
                     'selections': page.get('selections') or {},
+                    'absent_mark': bool(page.get('absent_mark')),
                 })
         sides = max(
             int((template or {}).get('sides') or 1),
@@ -274,6 +275,7 @@ def student_answer_sheet(group_id: str, student_id: str, current=Depends(_sheet_
             'class_name': student.get('class_name', ''),
             'grade': student.get('grade', ''),
             'sides': sides,
+            'absent_mark': (sub or {}).get('status') == 'absent',
             'pages': page_items,
             'osd_geometry': build_osd_geometry(template),
         }

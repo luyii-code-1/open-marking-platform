@@ -3,6 +3,7 @@ import {ArrowRightOutlined} from '@ant-design/icons';
 import {
 	Alert,
 	Card,
+	Checkbox,
 	Empty,
 	Input,
 	Segmented,
@@ -54,8 +55,9 @@ const statusColors: Record<string, string> = {
 };
 
 const numericKeys = new Set(['total', 'rank']);
+const metaColumnKeys = new Set(['candidate_number', 'name', 'grade', 'class_name', 'rank', 'status', 'note', 'subject', 'group', 'number', 'question_type', 'answer']);
 
-function formatCell(value: unknown, row: Row, key: string, metric: string, showConversionFlow = true) {
+function formatCell(value: unknown, row: Row, key: string, metric: string, showConversionFlow = true, primaryScoreKey?: string) {
 	if (key === 'answer') {
 		const label = value === null || value === undefined ? '未设' : String(value);
 		return <Tag color={label === '未设' ? 'default' : 'green'}>{label}</Tag>;
@@ -111,23 +113,38 @@ function formatCell(value: unknown, row: Row, key: string, metric: string, showC
 		);
 	}
 
-	if (key === 'total') {
+	if (key === 'total' || (primaryScoreKey && key === primaryScoreKey)) {
 		return <strong className='numeric-cell'>{String(value)}</strong>;
 	}
 
-	return <span className={typeof value === 'number' || numericKeys.has(key) ? 'numeric-cell' : undefined}>{String(value)}</span>;
+	return <span className={typeof value === 'number' || numericKeys.has(key) || key.includes(':sec:') ? 'numeric-cell' : undefined}>{String(value)}</span>;
 }
 
 export function Gradebook({projectId, subjectId, gradeId, groupId, classId, compact, combined, teacher, skipUnpublishedNotice}: Scope & {compact?: boolean; combined?: boolean; teacher?: boolean; skipUnpublishedNotice?: boolean}) {
 	const projects = useResource<Row[]>('/analysis/exams', []);
 	const schoolTags = useResource<Row[]>(projectId ? null : '/tags?category=school', []);
 	const [schoolFilter, setSchoolFilter] = useState('');
+	const [showArchived, setShowArchived] = useState(false);
 	const [chosen, setChosen] = useState('');
+	const hasArchived = useMemo(() => projects.data.some(p => p.exam_status === 'archived'), [projects.data]);
 	const selectable = useMemo(() => projects.data.filter(
-		p => !schoolFilter || (p.school_tags || []).includes(schoolFilter),
-	).reverse().sort((a, b) => (b.created_at || 0) - (a.created_at || 0)), [projects.data, schoolFilter]);
+		p =>
+			(showArchived || p.exam_status !== 'archived')
+			&& (!schoolFilter || (p.school_tags || []).includes(schoolFilter)),
+	).reverse().sort((a, b) => (b.created_at || 0) - (a.created_at || 0)), [projects.data, schoolFilter, showArchived]);
 	const project = projectId || (selectable.some(p => p.id === chosen) ? chosen : selectable[0]?.id || '');
 	const projectName = projects.data.find(p => p.id === project)?.name || '';
+	const projectOptions = useMemo(() => selectable.map(p => {
+		const base = examOption(p);
+		if (p.exam_status !== 'archived') {
+			return base;
+		}
+
+		return {
+			...base,
+			label: <span style={{display: 'inline-flex', alignItems: 'center', gap: 6}}>{base.label}<Typography.Text type='secondary'>（已归档）</Typography.Text></span>,
+		};
+	}), [selectable]);
 	const schoolOptions = useMemo(() => {
 		const names = new Set<string>();
 		schoolTags.data.filter(t => t.category === 'school').forEach(t => {
@@ -167,10 +184,15 @@ export function Gradebook({projectId, subjectId, gradeId, groupId, classId, comp
 								placeholder='选择考试项目'
 								loading={projects.loading}
 								value={project || undefined}
-								options={selectable.map(examOption)}
+								options={projectOptions}
 								onChange={setChosen}
 								style={{minWidth: 260, maxWidth: 'min(420px, 85vw)'}}
 							/>
+							{(hasArchived || showArchived) && (
+								<Checkbox checked={showArchived} onChange={e => setShowArchived(e.target.checked)}>
+									显示已归档
+								</Checkbox>
+							)}
 						</Space>
 					</Space>
 				</Card>
@@ -342,6 +364,26 @@ function GradebookScope({projectId, projectName, subjectId, gradeId, groupId, cl
 		return chips;
 	}, [filters, data.data.options, q]);
 
+	const primaryScoreKey = useMemo(() => {
+		if (view !== 'totals') {
+			return undefined;
+		}
+
+		const cols = data.data.columns;
+		if (cols.some(c => c.key === 'total') || !cols.some(c => c.key === 'rank')) {
+			return undefined;
+		}
+
+		return cols.find(c => !metaColumnKeys.has(c.key) && !c.key.includes(':sec:'))?.key;
+	}, [data.data.columns, view]);
+
+	useEffect(() => {
+		if (sortBy && data.loaded && data.data.columns.length > 0 && !data.data.columns.some(c => c.key === sortBy)) {
+			setSortBy('');
+			setSortOrder('');
+		}
+	}, [sortBy, data.loaded, data.data.columns]);
+
 	const columns = useMemo(() => {
 		const cols = data.data.columns;
 		const pinIdentity = cols.length > 7;
@@ -349,6 +391,7 @@ function GradebookScope({projectId, projectName, subjectId, gradeId, groupId, cl
 		return cols.map(c => {
 			const identity = c.key === 'candidate_number' || c.key === 'name' || c.key === 'subject' || c.key === 'number' || (view === 'items' && c.key === 'total');
 			const isMeta = (identity && c.key !== 'total') || c.key === 'grade' || c.key === 'class_name' || c.key === 'rank_subjects' || c.key === 'status' || c.key === 'group' || c.key === 'question_type' || c.key === 'answer';
+			const isPrimary = c.key === primaryScoreKey;
 			return {
 				key: c.key,
 				title: c.label,
@@ -357,13 +400,13 @@ function GradebookScope({projectId, projectName, subjectId, gradeId, groupId, cl
 				sortOrder: sortBy === c.key ? (sortOrder === 'asc' ? ('ascend' as const) : sortOrder === 'desc' ? ('descend' as const) : null) : null,
 				sortDirections: ascFirstKeys.has(c.key) ? (['ascend', 'descend'] as ('ascend' | 'descend')[]) : (['descend', 'ascend'] as ('ascend' | 'descend')[]),
 				fixed: pinIdentity && identity ? ('left' as const) : undefined,
-				width: c.key === 'candidate_number' ? (compact ? 112 : 132) : c.key === 'name' ? (compact ? 92 : 104) : c.key === 'total' ? 84 : c.key === 'rank' ? 86 : c.key === 'status' ? 116 : c.key === 'note' ? 220 : undefined,
+				width: c.key === 'candidate_number' ? (compact ? 112 : 132) : c.key === 'name' ? (compact ? 92 : 104) : c.key === 'total' || (isPrimary && activeMetric !== 'converted') ? 88 : c.key === 'rank' ? 86 : c.key === 'status' ? 116 : c.key === 'note' ? 220 : undefined,
 				align: !isMeta && c.key !== 'note' ? ('right' as const) : ('left' as const),
 				ellipsis: c.key === 'note',
-				render: (value: unknown, row: Row) => formatCell(value, row, c.key, activeMetric),
+				render: (value: unknown, row: Row) => formatCell(value, row, c.key, activeMetric, true, primaryScoreKey),
 			};
 		});
-	}, [data.data.columns, activeMetric, compact, view, sortBy, sortOrder]);
+	}, [data.data.columns, activeMetric, compact, view, sortBy, sortOrder, primaryScoreKey]);
 
 	const searchPending = text.trim() !== q.trim();
 
@@ -609,7 +652,7 @@ function GradebookScope({projectId, projectName, subjectId, gradeId, groupId, cl
 						{view === 'options'
 							? '按当前可见班级与筛选条件统计各客观题选项分布及正答率（绿色高亮为标准答案选项）。'
 							: groupId
-								? '当前题卡成绩按总分从高到低排序，同分按高考同分规则及姓名首字母排序；小题分含总分列并按题号排列。'
+								? '当前题卡成绩按得分从高到低排序，同分按高考同分规则及姓名首字母排序；小题分含该科成绩列并按题号排列。'
 								: '按当前可见范围实时汇总成绩，默认按总分排序，同分依次按文化总分、语数总分、语数单科最高分、外语、选考单科高分及姓名首字母排序。'}
 					</Typography.Text>}
 					<Table
@@ -657,7 +700,7 @@ function GradebookScope({projectId, projectName, subjectId, gradeId, groupId, cl
 										setPage(1);
 									}}
 									items={[
-										{key: 'totals', label: combined ? '总成绩' : groupId ? '学生总分' : '学生成绩'},
+										{key: 'totals', label: combined ? '总成绩' : '学生成绩'},
 										...(itemsScoped ? [{key: 'items', label: '小题得分'}] : []),
 									]}
 								/>
@@ -719,7 +762,7 @@ function GradebookScope({projectId, projectName, subjectId, gradeId, groupId, cl
 					baseParams={baseParams}
 					rowKey={view === 'options' ? 'row_key' : 'student_id'}
 					filenameBase={defaultFilenameBase}
-					renderCell={(value, row, key) => formatCell(value, row, key, activeMetric, false)}
+					renderCell={(value, row, key) => formatCell(value, row, key, activeMetric, false, primaryScoreKey)}
 				/>
 			)}
 		</Space>

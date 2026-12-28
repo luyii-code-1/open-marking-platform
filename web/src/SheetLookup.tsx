@@ -69,6 +69,7 @@ function buildSheetPages(sheet: Row | null): LazySheetPage[] {
 		osd: p.recognition_osd,
 		candidateNumber: sheet.candidate_number,
 		selections: p.selections,
+		absentMark: p.absent_mark ?? sheet.absent_mark ?? (sheet.status === 'absent' ? true : null),
 	}));
 }
 

@@ -36,8 +36,11 @@ def process(root, request):
     content = source.read_bytes()
     if len(content) > (160 if suffix == '.png' else 30) * 1024 * 1024 or digest(content) != request['source_sha256']: raise ValueError('本地原图校验失败')
     image, value = decode(content,template,keep_color=True)
-    if not manual_binding(template) and value != code(template, side): raise ValueError('二维码与当前题卡版本或扫描面不符')
+    fid_mode = omr_v4.resolve_fiducial_mode(template)
+    if not manual_binding(template) and fid_mode != 'simple_5pt' and value != code(template, side): raise ValueError('二维码与当前题卡版本或扫描面不符')
     normalized, candidate, selections, osd = recognize_with_osd(image, template, side)
+    if isinstance(osd, dict) and 'positioning_mode' not in osd:
+        osd = {**osd, 'positioning_mode': fid_mode}
     encoded = cv2.imencode('.png', normalized)[1].tobytes(); entries = []
     directory = root / 'processed' / capture_id
     write_atomic(directory / 'normalized.png', encoded)
@@ -56,12 +59,12 @@ def process(root, request):
                                 'region': region, 'sha256': digest(data), 'size': len(data),
                                 'width': cut.shape[1], 'height': cut.shape[0]})
     cuts = packed.getvalue(); write_atomic(directory / 'cuts.zip', cuts)
-    engine = omr_v4.V4_ENGINE_VERSION if omr_v4.is_v4(template) else ENGINE_VERSION
+    engine = omr_v4.V4_ENGINE_VERSION if (omr_v4.is_v4(template) or fid_mode == 'simple_5pt') else ENGINE_VERSION
     if compatible_omr.profile(template):
         engine = compatible_omr.ENGINE_VERSION
     if statistics_sheet.enabled(template):
         engine = statistics_sheet.ENGINE_VERSION
-    result = {'engine_version': engine,
+    result = {'engine_version': engine, 'fiducial_mode': fid_mode,
               'template_id': template['id'], 'template_revision': template['revision'],
               'config_sha256': request['config_sha256'], 'source_sha256': digest(content),
               'candidate_number': candidate, 'selections': selections, 'absent_mark': absent_mark(normalized, side, template),

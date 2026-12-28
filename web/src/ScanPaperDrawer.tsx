@@ -94,7 +94,27 @@ type DrawerProps = ReviewProps & {
 	onClose: () => void;
 };
 
-function PageImage({face, view, zoom, online, osdEnabled, geometry, candidateNumber}: {face: DeskFace; view: 'original' | 'corrected'; zoom: number; online: boolean; osdEnabled?: boolean; geometry?: OsdGeometry; candidateNumber?: string | null}) {
+function PageImage({
+	face,
+	view,
+	zoom,
+	online,
+	osdEnabled,
+	geometry,
+	candidateNumber,
+	absentMark,
+	anonymous,
+}: {
+	face: DeskFace;
+	view: 'original' | 'corrected';
+	zoom: number;
+	online: boolean;
+	osdEnabled?: boolean;
+	geometry?: OsdGeometry;
+	candidateNumber?: string | null;
+	absentMark?: boolean | null;
+	anonymous?: boolean;
+}) {
 	const [image, setImage] = useState<{url: string; corrected: boolean}>();
 	const [error, setError] = useState('');
 	useEffect(() => {
@@ -144,8 +164,10 @@ function PageImage({face, view, zoom, online, osdEnabled, geometry, candidateNum
 					geometry={geometry}
 					osd={(face as unknown as {recognition_osd?: RecognitionOsd | null}).recognition_osd}
 					side={face.side}
-					candidateNumber={candidateNumber}
+					candidateNumber={anonymous ? undefined : candidateNumber}
 					selections={face.selections as Record<string, string[]> | undefined}
+					absentMark={anonymous ? undefined : absentMark}
+					anonymous={anonymous}
 				/>
 			)}
 		</div>
@@ -308,7 +330,22 @@ function PaperReview({paper, group, scopeKey, rosterByNumber, anonymous, attenda
 				<Button size='small' type={osdEnabled ? 'primary' : 'default'} onClick={toggleOsd}>OSD 识读层</Button>
 			</div>
 			<div className='scan-review-canvas' tabIndex={0} aria-label='答卷图像'>
-				{face ? <PageImage key={face.id + view + face.local_file_available} face={face} view={view} zoom={zoom} online={online && reviewApi} osdEnabled={osdEnabled} geometry={group.template as unknown as OsdGeometry} candidateNumber={candidate} /> : <Empty description='暂无图像' />}
+				{face
+					? (
+						<PageImage
+							key={face.id + view + face.local_file_available}
+							face={face}
+							view={view}
+							zoom={zoom}
+							online={online && reviewApi}
+							osdEnabled={osdEnabled}
+							geometry={group.template as unknown as OsdGeometry}
+							candidateNumber={candidate || paper.front?.candidate}
+							absentMark={attendance ? (absent ?? paper.front?.absent ?? null) : null}
+							anonymous={anonymous}
+						/>
+					)
+					: <Empty description='暂无图像' />}
 			</div>
 		</div>
 		<div className='scan-review-aside'>

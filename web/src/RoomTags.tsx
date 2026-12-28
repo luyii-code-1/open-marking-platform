@@ -4,6 +4,7 @@ import {useEffect, useState} from 'react';
 import {
 	App,
 	Card,
+	Checkbox,
 	Form,
 	Input,
 	InputNumber,
@@ -24,6 +25,7 @@ export function RoomTagBadges({tags}: {tags?: Row[]}) {
 }
 
 export function RoomTagPicker({projectId, groupId, value, onChange, multiple = false}: {projectId?: string; groupId?: string; value?: any; onChange?: (value: any, label?: string) => void; multiple?: boolean}) {
+	const [showArchived, setShowArchived] = useState(false);
 	const groups = useResource<Row[]>(groupId ? '/groups' : null, []),
 		subjects = useResource<Row[]>(groupId ? '/subjects' : null, []);
 	const group = groups.data.find(g => g.id === groupId),
@@ -33,9 +35,24 @@ export function RoomTagPicker({projectId, groupId, value, onChange, multiple = f
 	const params = new URLSearchParams({...scope ? {project_id: scope} : {}, ...group?.grade_id ? {group_id: group.id} : {}});
 	const tags = useResource<Row[]>(groupId && !scope ? null : `/room-tags?${params}`, []),
 		single = multiple && !!group?.grade_id;
-	return <Select mode={multiple && !single ? 'multiple' : undefined} allowClear showSearch optionFilterProp='label' style={{minWidth: 200, maxWidth: '100%'}} placeholder={multiple ? '选择年级－考场' : '全部考场'} value={single ? value?.[0] : value || undefined} loading={tags.loading} onChange={(v, option) => {
+	const selectedIds = new Set(Array.isArray(value) ? value.map(String) : value ? [String(value)] : []);
+	const projectMap = new Map(projects.data.map(p => [p.id, p]));
+	const hasArchived = !scope && !groupId && tags.data.some(t => projectMap.get(t.project_id)?.exam_status === 'archived');
+	const options = tags.data
+		.filter(t => (!multiple || !t.archived) && (scope || groupId || showArchived || projectMap.get(t.project_id)?.exam_status !== 'archived' || selectedIds.has(String(t.id))))
+		.map(t => {
+			const proj = projectMap.get(t.project_id);
+			const prefix = scope ? '' : `${proj?.name || ''}${proj?.exam_status === 'archived' ? '（已归档）' : ''} / `;
+			return {value: t.id, label: prefix + (t.label || t.name)};
+		});
+	const select = <Select mode={multiple && !single ? 'multiple' : undefined} allowClear showSearch optionFilterProp='label' style={{minWidth: 200, maxWidth: '100%'}} placeholder={multiple ? '选择年级－考场' : '全部考场'} value={single ? value?.[0] : value || undefined} loading={tags.loading} onChange={(v, option) => {
 		onChange?.(single ? (v ? [v] : []) : v, Array.isArray(option) ? undefined : option?.label);
-	}} options={tags.data.filter(t => !multiple || !t.archived).map(t => ({value: t.id, label: (scope ? '' : `${projects.data.find(p => p.id === t.project_id)?.name || ''} / `) + (t.label || t.name)}))}/>;
+	}} options={options}/>;
+	if (!hasArchived && !showArchived) {
+		return select;
+	}
+
+	return <Space size={8} align='center' style={{maxWidth: '100%'}}>{select}<Checkbox checked={showArchived} onChange={e => setShowArchived(e.target.checked)} style={{whiteSpace: 'nowrap'}}>含已归档</Checkbox></Space>;
 }
 
 export function RoomTagManager({projectId, groupId}: {projectId: string; groupId?: string}) {

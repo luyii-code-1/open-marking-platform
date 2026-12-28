@@ -23,6 +23,10 @@ _HEADERS = {'Cache-Control': 'private, no-store'}
 class ChatSettingUpdate(BaseModel):
     model_config = ConfigDict(extra='forbid')
     enabled: bool
+    text_enabled: bool | None = None
+    voice_enabled: bool | None = None
+    screen_share_enabled: bool | None = None
+    force_webrtc: bool | None = None
 
 
 def _validate_finite_score(value: float | None, label: str) -> float | None:
@@ -96,22 +100,51 @@ def read_setting(db) -> dict:
     row = get(db, _SETTING_ID, _SETTING_KIND) or {}
     return {
         'enabled': bool(row.get('enabled', True)),
+        'text_enabled': bool(row.get('text_enabled', True)),
+        'voice_enabled': bool(row.get('voice_enabled', True)),
+        'screen_share_enabled': bool(row.get('screen_share_enabled', True)),
+        'force_webrtc': bool(row.get('force_webrtc', False)),
         'updated_at': row.get('updated_at'),
         'updated_by': str(row.get('updated_by') or ''),
         'updated_by_name': str(row.get('updated_by_name') or ''),
     }
 
 
-def is_chat_enabled(db=None) -> bool:
+def public_setting_payload(data: dict) -> dict:
+    return {
+        'enabled': bool(data.get('enabled', True)),
+        'text_enabled': bool(data.get('text_enabled', True)),
+        'voice_enabled': bool(data.get('voice_enabled', True)),
+        'screen_share_enabled': bool(data.get('screen_share_enabled', True)),
+        'force_webrtc': bool(data.get('force_webrtc', False)),
+    }
+
+
+def is_any_module_enabled(setting: dict) -> bool:
+    return bool(
+        setting.get('enabled', False)
+        and (
+            setting.get('text_enabled', False)
+            or setting.get('voice_enabled', False)
+            or setting.get('screen_share_enabled', False)
+        )
+    )
+
+
+def get_chat_setting(db=None) -> dict:
     if db is not None:
-        return bool(read_setting(db)['enabled'])
+        return read_setting(db)
     from .cache import cached_json
 
     def _compute():
         with connect() as conn:
             return read_setting(conn)
 
-    return bool(cached_json('review-chat-setting-v1', 'public', (_SETTING_KIND,), 30, _compute)['enabled'])
+    return dict(cached_json('review-chat-setting-v2', 'public', (_SETTING_KIND,), 30, _compute))
+
+
+def is_chat_enabled(db=None) -> bool:
+    return bool(get_chat_setting(db)['enabled'])
 
 
 def purge_group_chat(db, group_id: str) -> int:
@@ -208,7 +241,7 @@ def _serialize_message(row) -> dict:
 def get_public_setting(current=Depends(user)):
     with connect() as db:
         data = read_setting(db)
-    return JSONResponse({'enabled': data['enabled']}, headers=_HEADERS)
+    return JSONResponse(public_setting_payload(data), headers=_HEADERS)
 
 
 @router.get('/system/review-chat-setting')
@@ -222,19 +255,25 @@ def get_system_setting(current=Depends(system_admin)):
 def update_system_setting(body: ChatSettingUpdate, request: Request, current=Depends(system_admin)):
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
+        prev = read_setting(db)
         payload = {
             'id': _SETTING_ID,
             'enabled': bool(body.enabled),
+            'text_enabled': prev['text_enabled'] if body.text_enabled is None else bool(body.text_enabled),
+            'voice_enabled': prev['voice_enabled'] if body.voice_enabled is None else bool(body.voice_enabled),
+            'screen_share_enabled': prev['screen_share_enabled'] if body.screen_share_enabled is None else bool(body.screen_share_enabled),
+            'force_webrtc': prev['force_webrtc'] if body.force_webrtc is None else bool(body.force_webrtc),
             'updated_at': time.time(),
             'updated_by': current['id'],
             'updated_by_name': current.get('name') or current.get('username') or '',
         }
         put(db, _SETTING_KIND, payload, current['id'], audit_action='review-chat-setting.update')
         data = read_setting(db)
-    if not data['enabled']:
-        hub = getattr(request.app.state, 'event_hub', None)
-        if hub is not None and hasattr(hub, 'evict_all_chat'):
-            hub.evict_all_chat('阅卷聊天室已关闭')
+    hub = getattr(request.app.state, 'event_hub', None)
+    if hub is not None and hasattr(hub, 'apply_chat_settings'):
+        hub.apply_chat_settings(public_setting_payload(data))
+    elif not data['enabled'] and hub is not None and hasattr(hub, 'evict_all_chat'):
+        hub.evict_all_chat('阅卷聊天室已关闭')
     return JSONResponse(data, headers=_HEADERS)
 
 
@@ -244,6 +283,8 @@ def list_messages(template_id: str, question_id: str, limit: int = 120, current=
     with connect() as db:
         db.execute('BEGIN')
         authorize_chat_scope(db, current, template_id, question_id)
+        if not read_setting(db)['text_enabled']:
+            raise HTTPException(403, '文字聊天已关闭')
         rows = db.execute(
             """SELECT id, template_id, question_id, user_id, user_name, text, attachment_json, created_at
                FROM review_chat_messages
@@ -263,6 +304,8 @@ def create_message(body: ChatMessageCreate, request: Request, current=Depends(us
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         template, group, question = authorize_chat_scope(db, current, body.template_id, body.question_id)
+        if not read_setting(db)['text_enabled']:
+            raise HTTPException(403, '文字聊天已关闭')
         attachment_obj = None
         if body.attachment is not None:
             task = require(db, body.attachment.task_id, 'tasks')
@@ -312,6 +355,9 @@ def relay_rtc_signal(body: RtcSignalRelayInput, request: Request, current=Depend
     with connect() as db:
         db.execute('BEGIN')
         authorize_chat_scope(db, current, body.template_id, body.question_id)
+        setting = read_setting(db)
+        if not setting['voice_enabled'] and not setting['screen_share_enabled']:
+            raise HTTPException(403, '实时语音与阅卷共享已关闭')
     hub = getattr(request.app.state, 'event_hub', None)
     if hub is None or not hasattr(hub, 'relay_chat_rtc_signal'):
         return JSONResponse({'delivered': False}, headers=_HEADERS)
@@ -331,6 +377,11 @@ def relay_voice_chunk(body: VoiceRelayInput, request: Request, current=Depends(u
     with connect() as db:
         db.execute('BEGIN')
         authorize_chat_scope(db, current, body.template_id, body.question_id)
+        setting = read_setting(db)
+        if not setting['voice_enabled']:
+            raise HTTPException(403, '实时语音已关闭')
+        if setting['force_webrtc']:
+            raise HTTPException(409, '已启用强制 WebRTC，禁止 HTTP 语音中继')
     hub = getattr(request.app.state, 'event_hub', None)
     if hub is None or not hasattr(hub, 'relay_chat_voice_chunk'):
         return JSONResponse({'delivered': 0}, headers=_HEADERS)
@@ -353,11 +404,15 @@ def _shared_task_sources(task_id: str, current: dict, request: Request):
     with connect() as db:
         task = require(db, task_id, 'tasks')
         template, _, question = authorize_chat_scope(db, current, task['template_id'], task['question_id'])
+        setting = read_setting(db)
+        if not setting['text_enabled'] and not setting['screen_share_enabled']:
+            raise HTTPException(403, '文字聊天与阅卷共享已关闭')
         if current['role'] != 'admin' and task.get('user_id') != current['id']:
-            shared_in_msg = _is_task_shared_in_chat(db, task['template_id'], task['question_id'], task_id)
+            shared_in_msg = setting['text_enabled'] and _is_task_shared_in_chat(db, task['template_id'], task['question_id'], task_id)
             hub = getattr(request.app.state, 'event_hub', None)
             live_permitted = bool(
-                hub is not None
+                setting['screen_share_enabled']
+                and hub is not None
                 and hasattr(hub, 'can_view_shared_task')
                 and hub.can_view_shared_task(task['template_id'], task['question_id'], current['id'], task_id, task.get('user_id')),
             )

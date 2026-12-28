@@ -31,6 +31,7 @@ export function ConversionWorkbookImport({open, projectId, onClose, onSaved}: {
 	const [sheet, setSheet] = useState('');
 	const [header, setHeader] = useState(0);
 	const [project, setProject] = useState(projectId || '');
+	const [showArchived, setShowArchived] = useState(false);
 	const [mappings, setMappings] = useState<Mapping[]>([]);
 	const [match, setMatch] = useState<'exact' | 'up' | 'down'>('down');
 	const [bounds, setBounds] = useState<'error' | 'clamp'>('clamp');
@@ -134,12 +135,37 @@ export function ConversionWorkbookImport({open, projectId, onClose, onSaved}: {
 					<Button loading={busy === 'inspect'}>选择赋分大表</Button>
 				</Upload>
 				<Typography.Text>{file?.name}</Typography.Text>
-				<Select aria-label='来源考试' placeholder='选择来源考试' value={project || undefined} allowClear disabled={!!busy}
-					style={{minWidth: 240}} options={projects.data.filter(p => p.category !== 'statistics').map(p => ({value: p.id, label: p.name}))}
+				<Select
+					aria-label='来源考试'
+					placeholder='选择来源考试'
+					value={project || undefined}
+					allowClear
+					disabled={!!busy}
+					style={{minWidth: 240}}
+					options={projects.data
+						.filter(p => p.category !== 'statistics' && (showArchived || p.exam_status !== 'archived' || p.id === projectId || p.id === project))
+						.map(p => ({value: p.id, label: p.exam_status === 'archived' ? `${p.name}（已归档）` : p.name}))}
 					onChange={value => {
 						setProject(value || '');
 						invalidate();
-					}} />
+					}}
+				/>
+				{(projects.data.some(p => p.category !== 'statistics' && p.exam_status === 'archived' && p.id !== projectId) || showArchived) && (
+					<Checkbox
+						checked={showArchived}
+						disabled={!!busy}
+						onChange={e => {
+							const next = e.target.checked;
+							setShowArchived(next);
+							if (!next && project && project !== projectId && projects.data.find(p => p.id === project)?.exam_status === 'archived') {
+								setProject('');
+								invalidate();
+							}
+						}}
+					>
+						显示已归档
+					</Checkbox>
+				)}
 			</Space>
 			{error && <Alert type='error' showIcon message={error} />}
 			{book && <>

@@ -3,7 +3,13 @@ import {bjtDateTime} from './beijingTime';
 import {examPath} from './examNavigation';
 import {questionLabel} from './mergeQuestions';
 import {ReviewImage} from './ReviewImage';
-import {loadReviewSheet, type ReviewSheet} from './reviewImages';
+import {
+	clearCachedPrefetchSheet,
+	getCachedPrefetchSheet,
+	loadPrefetchSheet,
+	loadReviewSheet,
+	type ReviewSheet,
+} from './reviewImages';
 import {
 	ArrowLeftOutlined,
 	ArrowRightOutlined,
@@ -93,7 +99,12 @@ import {useReviewLease, useReviewPoolArrival} from './useReviewLease';
 import {subscribeReviewProgress, type LiveReviewProgress} from './RealtimeStatus';
 import {ServerLoadIndicator} from './ServerLoadIndicator';
 import {ReviewChatPanel} from './ReviewChatPanel';
-import type {SharedCursorState} from './reviewChatTransport';
+import {
+	DEFAULT_REVIEW_CHAT_SETTING,
+	normalizeReviewChatSetting,
+	type ReviewChatSetting,
+	type SharedCursorState,
+} from './reviewChatTransport';
 
 const MARKING_ZOOM_KEY = 'omp-marking-zoom';
 const MARKING_STEP_KEY = 'omp-marking-step';
@@ -124,6 +135,20 @@ type PrefetchEntry = {
 	from: string;
 	work: Promise<ReviewRecord | null>;
 	resolved?: ReviewRecord | null;
+	consumed?: boolean;
+};
+
+type PreparedFreePrefetch = {
+	meta: Row;
+	sheet: ReviewSheet;
+};
+
+type FreePrefetchEntry = {
+	from: string;
+	templateId: string;
+	questionId: string;
+	work: Promise<PreparedFreePrefetch | null>;
+	resolved?: PreparedFreePrefetch | null;
 	consumed?: boolean;
 };
 
@@ -417,8 +442,20 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 		submitted = useRef<string | null>(null);
 	const displayedDraft = useRef<ReviewRecord | null>(null);
 	const ahead = useRef<PrefetchEntry | null>(null);
+	const freeAhead = useRef<FreePrefetchEntry | null>(null);
+
+	function clearFreePrefetch() {
+		const entry = freeAhead.current;
+		freeAhead.current = null;
+		if (entry) {
+			clearCachedPrefetchSheet(entry.templateId, entry.questionId);
+		} else if (templateId && questionId) {
+			clearCachedPrefetchSheet(templateId, questionId);
+		}
+	}
 
 	async function releasePrefetchedLock() {
+		clearFreePrefetch();
 		const entry = ahead.current;
 		ahead.current = null;
 		if (!entry) {
@@ -467,7 +504,7 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 	const sharedCursorRef = useRef<SharedCursorState>({
 		rx: 0.5, ry: 0.5, visible: false, down: false,
 	});
-	const globalChatSetting = useResource<{enabled: boolean}>('/public/review-chat-setting', {enabled: true}, {live: false});
+	const globalChatSetting = useResource<ReviewChatSetting>('/public/review-chat-setting', DEFAULT_REVIEW_CHAT_SETTING, {live: false});
 	useEffect(() => watchChanges(roots => {
 		if (!roots || roots.includes('review-chat-setting')) {
 			void globalChatSetting.reload();
@@ -883,7 +920,7 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 		}
 	}, [templateId, questionId]);
 
-	async function cacheTask(row: Row) {
+	async function cacheTask(row: Row, prefetchedSheet?: ReviewSheet) {
 		if (!template) {
 			throw new Error('题卡配置不可用');
 		}
@@ -893,8 +930,17 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 			throw new Error('题目配置不可用');
 		}
 
-		const sheet = await loadReviewSheet(row.id);
-		void prewarmSheetImages(sheet);
+		const cachedSheet = prefetchedSheet
+			?? (row.submission_id ? getCachedPrefetchSheet(template.id, row.question_id, row.submission_id) : null);
+		const sheet = cachedSheet ?? await loadReviewSheet(row.id);
+		if (row.submission_id) {
+			clearCachedPrefetchSheet(template.id, row.question_id, row.submission_id);
+		}
+
+		if (!cachedSheet) {
+			void prewarmSheetImages(sheet);
+		}
+
 		const saved = await cacheReview(workspace.user.id, row, {
 			id: template.id, name: template.name, group_id: template.group_id, revision: template.revision,
 			project_id: subject?.project_id || initialProjectId, project_name: project?.name, subject_name: subject?.name, exam_status: project?.exam_status,
@@ -907,7 +953,58 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 		showRecord(await cacheTask(row));
 	}
 
-	async function availableTask(from?: string, startRegrade = false): Promise<ReviewRecord | null> {
+	const httpProgressTs = typeof progress.data.ts === 'number' ? progress.data.ts : 0;
+	const effectiveLive = liveProgress && !(httpProgressTs > 0 && typeof liveProgress.ts === 'number' && liveProgress.ts < httpProgressTs)
+		? liveProgress
+		: null;
+	const effectiveAllocMode = effectiveLive?.allocation_mode || progress.data.allocation_mode || task?.allocation_mode;
+	const isFreeMode = effectiveAllocMode === 'free';
+
+	function collectHeldIds(from?: string): {heldSet: Set<string>; local: ReviewRecord[]} {
+		const local = workspace.records.filter(r => r.template.id === templateId && r.question.id === questionId);
+		const heldSet = new Set(local.filter(r => r.operation).map(r => r.task.id));
+		for (const id of inFlightTaskIdsRef.current) {
+			heldSet.add(id);
+		}
+
+		if (from) {
+			heldSet.add(from);
+		}
+
+		if (stashedDraftRef.current?.task.id) {
+			heldSet.add(stashedDraftRef.current.task.id);
+		}
+
+		return {heldSet, local};
+	}
+
+	function takeReadyFreePrefetch(from?: string): PreparedFreePrefetch | null {
+		const entry = freeAhead.current;
+		if (!entry || (from && entry.from !== from) || entry.templateId !== templateId || entry.questionId !== questionId) {
+			return null;
+		}
+
+		freeAhead.current = null;
+		const candidate = entry.resolved;
+		if (!candidate) {
+			return null;
+		}
+
+		const arbitrationWaiting = (progress.data.my_arbitration_pending || 0) > 0;
+		const notExpired = !candidate.meta.expires_at || candidate.meta.expires_at * 1000 > Date.now();
+		const valid = notExpired
+			&& candidate.meta.submission_id !== task?.submission_id
+			&& (!arbitrationWaiting || candidate.meta.review_role === 'arbitration');
+		if (!valid) {
+			clearCachedPrefetchSheet(entry.templateId, entry.questionId, candidate.meta.submission_id);
+			return null;
+		}
+
+		entry.consumed = true;
+		return candidate;
+	}
+
+	async function availableTask(from?: string, startRegrade = false, preparedFree?: PreparedFreePrefetch | null): Promise<ReviewRecord | null> {
 		const local = (await listReviews(workspace.user.id)).filter(r => r.template.id === templateId && r.question.id === questionId);
 		const drafts = local.filter(r => r.status === 'draft' && r.task.id !== from && !inFlightTaskIdsRef.current.has(r.task.id) && (hasUnsentReview(r) || workspace.offline || r.task.status !== 'claimed' || r.task.expires_at * 1000 > Date.now()));
 		const cached = drafts.find(hasUnsentReview) || drafts.at(-1);
@@ -933,9 +1030,15 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 		}
 
 		const held = [...heldSet];
+		const claimOptions = !startRegrade && preparedFree?.meta?.submission_id
+			? {
+				preferredSubmissionId: String(preparedFree.meta.submission_id),
+				prefetchToken: preparedFree.meta.prefetch_token ? String(preparedFree.meta.prefetch_token) : undefined,
+			}
+			: undefined;
 		let row: Row | null;
 		try {
-			row = await lease.claim({template_id: templateId, question_id: questionId, pending_task_ids: held});
+			row = await lease.claim({template_id: templateId, question_id: questionId, pending_task_ids: held}, claimOptions);
 		} catch (claimError) {
 			if (!startRegrade && cached && (!(claimError instanceof ApiError) || claimError.status === 403)) {
 				return cached;
@@ -948,7 +1051,12 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 			return null;
 		}
 
-		const saved = await cacheTask(row);
+		const reuseSheet = claimOptions?.preferredSubmissionId
+			&& row.preferred_matched !== false
+			&& row.submission_id === claimOptions.preferredSubmissionId
+			? preparedFree?.sheet
+			: undefined;
+		const saved = await cacheTask(row, reuseSheet);
 		if (saved.status !== 'draft') {
 			return null;
 		}
@@ -956,9 +1064,110 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 		return row.regrading ? {...saved, task: {...saved.task, regrading: true}} : saved;
 	}
 
-	// Prefetch & pre-lock the next task (both equal and free mode) when turbo or automatic is active
+	const shouldFreePrefetch = Boolean(
+		isFreeMode
+		&& !published
+		&& task
+		&& record
+		&& record.status === 'draft'
+		&& !workspace.offline
+		&& !workspace.updateLocked
+		&& (task.status === 'claimed' || task.regrading),
+	);
+
+	// Free mode: parallel lightweight prefetch regardless of turbo/auto/manual mode.
+	useEffect(() => {
+		if (!shouldFreePrefetch) {
+			if (!isFreeMode && freeAhead.current) {
+				clearFreePrefetch();
+			}
+
+			return;
+		}
+
+		const from = task!.id;
+		if (freeAhead.current?.from === from && freeAhead.current.templateId === templateId && freeAhead.current.questionId === questionId) {
+			return;
+		}
+
+		clearFreePrefetch();
+		let cancelled = false;
+		const timer = window.setTimeout(() => {
+			if (cancelled) {
+				return;
+			}
+
+			const {heldSet} = collectHeldIds(from);
+			const excluded = new Set<string>();
+			if (task?.submission_id) {
+				excluded.add(String(task.submission_id));
+			}
+
+			if (stashedDraftRef.current?.task.submission_id) {
+				excluded.add(String(stashedDraftRef.current.task.submission_id));
+			}
+
+			for (const id of inFlightTaskIdsRef.current) {
+				const subId = sessionRecordsRef.current.get(id)?.task.submission_id;
+				if (subId) {
+					excluded.add(String(subId));
+				}
+			}
+
+			const work = (async (): Promise<PreparedFreePrefetch | null> => {
+				const meta = await lease.prefetch({
+					template_id: templateId,
+					question_id: questionId,
+					pending_task_ids: [...heldSet],
+					exclude_submission_ids: [...excluded],
+				});
+				if (cancelled || !meta || !meta.submission_id || !meta.image_manifest_url) {
+					return null;
+				}
+
+				const sheet = await loadPrefetchSheet(
+					templateId,
+					questionId,
+					String(meta.submission_id),
+					String(meta.image_manifest_url),
+					meta.expires_at ? Number(meta.expires_at) * 1000 : undefined,
+				);
+				if (cancelled) {
+					clearCachedPrefetchSheet(templateId, questionId, String(meta.submission_id));
+					return null;
+				}
+
+				void prewarmSheetImages(sheet);
+				return {meta, sheet};
+			})();
+			const entry: FreePrefetchEntry = {
+				from,
+				templateId,
+				questionId,
+				work,
+			};
+			freeAhead.current = entry;
+			void work.then(prepared => {
+				entry.resolved = prepared;
+				if (!entry.consumed && (cancelled || freeAhead.current !== entry) && prepared?.meta?.submission_id) {
+					clearCachedPrefetchSheet(templateId, questionId, String(prepared.meta.submission_id));
+				}
+			}).catch(() => {
+				if (freeAhead.current === entry) {
+					freeAhead.current = null;
+				}
+			});
+		}, 40);
+		return () => {
+			cancelled = true;
+			window.clearTimeout(timer);
+		};
+	}, [shouldFreePrefetch, isFreeMode, task?.id, task?.submission_id, templateId, questionId, workspace.offline, workspace.updateLocked, published]);
+
+	// Equal mode: prefetch & pre-lock the next task when turbo or automatic is active.
 	const shouldPrefetch = Boolean(
-		!published
+		effectiveAllocMode === 'equal'
+		&& !published
 		&& task
 		&& record
 		&& record.status === 'draft'
@@ -970,7 +1179,7 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 
 	useEffect(() => {
 		if (!shouldPrefetch) {
-			if (!turboMode && !automatic && ahead.current) {
+			if (!isFreeMode && !turboMode && !automatic && ahead.current) {
 				void releasePrefetchedLock();
 			}
 
@@ -1008,10 +1217,10 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 			cancelled = true;
 			window.clearTimeout(timer);
 		};
-	}, [shouldPrefetch, task?.id, turboMode, automatic, workspace.offline, workspace.updateLocked, published]);
+	}, [shouldPrefetch, isFreeMode, task?.id, turboMode, automatic, workspace.offline, workspace.updateLocked, published]);
 
 	function takeReadyPrefetch(from?: string): ReviewRecord | null {
-		if (!from || ahead.current?.from !== from || !ahead.current.resolved) {
+		if (isFreeMode || !from || ahead.current?.from !== from || !ahead.current.resolved) {
 			return null;
 		}
 
@@ -1029,6 +1238,18 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 	}
 
 	async function advance(from?: string, afterSkip = false) {
+		if (isFreeMode) {
+			const preparedFree = takeReadyFreePrefetch(from);
+			const saved = await availableTask(afterSkip ? undefined : from, false, preparedFree);
+			if (saved) {
+				showRecord(saved);
+			} else {
+				clearTask();
+			}
+
+			return;
+		}
+
 		const instant = !afterSkip ? takeReadyPrefetch(from) : null;
 		if (instant) {
 			showRecord(instant);
@@ -1528,12 +1749,6 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 	const origin = [project?.name, subject?.name, group?.grade_name, group?.name, template?.name].filter(Boolean).join(' / ');
 	const myCompleted = progress.data.my_completed ?? 0,
 		myTotal = progress.data.my_total ?? 0;
-	const httpProgressTs = typeof progress.data.ts === 'number' ? progress.data.ts : 0;
-	const effectiveLive = liveProgress && !(httpProgressTs > 0 && typeof liveProgress.ts === 'number' && liveProgress.ts < httpProgressTs)
-		? liveProgress
-		: null;
-	const effectiveAllocMode = effectiveLive?.allocation_mode || progress.data.allocation_mode;
-	const isFreeMode = effectiveAllocMode === 'free';
 	const poolCompleted = effectiveLive?.pool_completed ?? progress.data.pool_completed ?? 0,
 		poolTotal = effectiveLive?.pool_total ?? progress.data.pool_total ?? 0,
 		poolPending = effectiveLive?.pool_pending ?? progress.data.pool_pending ?? 0;
@@ -1714,8 +1929,11 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 	const isZoomModified = Math.abs(zoom - 1) > 0.005 || Math.abs(pan.x) > 1 || Math.abs(pan.y) > 1;
 	const activeCardMeta = task ? scoreCards.find(c => c.taskId === task.id) : undefined;
 	const effectiveHighlightedCardId = activeCardMeta ? activeCardMeta.taskId : highlightedCardId;
+	const resolvedChatSetting = normalizeReviewChatSetting(globalChatSetting.data);
+	const globalChatAvailable = resolvedChatSetting.enabled
+		&& (resolvedChatSetting.text_enabled || resolvedChatSetting.voice_enabled || resolvedChatSetting.screen_share_enabled);
 	const chatFeatureActive = Boolean(
-		globalChatSetting.data?.enabled !== false
+		globalChatAvailable
 		&& localChatEnabled
 		&& !published
 		&& !workspace.offline
@@ -2425,8 +2643,8 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 				<label style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center'}}>
 					<span>阅卷聊天室</span>
 					<Switch
-						checked={localChatEnabled && globalChatSetting.data?.enabled !== false}
-						disabled={globalChatSetting.data?.enabled === false}
+						checked={localChatEnabled && globalChatAvailable}
+						disabled={!globalChatAvailable}
 						onChange={checked => setLocalChatEnabled(checked)}
 					/>
 				</label>
@@ -2463,6 +2681,7 @@ export function Marking({admin, groupId, initialProjectId, initialTemplateId, in
 				questionId={questionId}
 				questionLabel={effectiveLabel}
 				currentUserId={workspace.user.id}
+				settings={resolvedChatSetting}
 				liveState={{
 					taskId: task?.id || null,
 					questionLabel: effectiveLabel,

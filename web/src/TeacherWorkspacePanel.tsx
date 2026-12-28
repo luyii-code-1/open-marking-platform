@@ -1,6 +1,7 @@
-import {useEffect, useState} from 'react';
+import {useEffect, useMemo, useState} from 'react';
 import {
 	Card,
+	Checkbox,
 	Drawer,
 	Empty,
 	Input,
@@ -44,6 +45,8 @@ export type TeacherExamCard = {
 export type TeacherClassExam = {
 	project_id: string;
 	project_name: string;
+	exam_status?: string;
+	exam_status_mode?: string;
 	card_count: number;
 	cards: TeacherExamCard[];
 };
@@ -81,10 +84,51 @@ export type TeacherPermissionTag = {
 export type TeacherRecentExam = {
 	project_id: string;
 	project_name: string;
+	exam_status?: string;
+	exam_status_mode?: string;
 	classes: {id: string; name: string; grade: string}[];
 	subjects: string[];
 	card_count: number;
 };
+
+export function hasArchivedWorkspaceExams(data: TeacherWorkspaceData): boolean {
+	return data.recent_exams.some(e => e.exam_status === 'archived')
+		|| data.classes.some(c => c.exams.some(e => e.exam_status === 'archived'))
+		|| (data.scoped_classes || []).some(c => c.exams.some(e => e.exam_status === 'archived'));
+}
+
+export function filterTeacherWorkspace(data: TeacherWorkspaceData, showArchived: boolean): TeacherWorkspaceData {
+	if (showArchived) {
+		return data;
+	}
+
+	const filterClass = (cls: TeacherClassItem): TeacherClassItem => {
+		const exams = cls.exams.filter(e => e.exam_status !== 'archived');
+		return {
+			...cls,
+			exams,
+			exam_count: exams.length,
+			latest_exam: exams[0] || null,
+		};
+	};
+
+	const recentExams = data.recent_exams.filter(e => e.exam_status !== 'archived');
+	const publishedCount = recentExams.filter(e =>
+		data.classes.some(c => c.exams.some(ce => ce.project_id === e.project_id && ce.cards.some(card => card.published)))
+		|| (data.scoped_classes || []).some(c => c.exams.some(ce => ce.project_id === e.project_id && ce.cards.some(card => card.published))),
+	).length;
+	return {
+		...data,
+		summary: {
+			...data.summary,
+			exam_count: recentExams.length,
+			published_exam_count: data.summary.published_exam_count === undefined ? undefined : publishedCount,
+		},
+		classes: data.classes.map(filterClass),
+		scoped_classes: data.scoped_classes?.map(filterClass),
+		recent_exams: recentExams,
+	};
+}
 
 export type TeacherWorkspaceData = {
 	summary: {
@@ -180,23 +224,26 @@ export function TeacherWorkspacePanel({
 	onReload: () => void;
 	onNavigate: (target: string) => void;
 }) {
-	const {activeClass, openClass, closeClass, tab, setTab, examQuery, setExamQuery, filteredExams} = useTeacherClassDetails(data);
+	const [showArchived, setShowArchived] = useState(false);
+	const hasArchived = useMemo(() => hasArchivedWorkspaceExams(data), [data]);
+	const visibleData = useMemo(() => filterTeacherWorkspace(data, showArchived), [data, showArchived]);
+	const {activeClass, openClass, closeClass, tab, setTab, examQuery, setExamQuery, filteredExams} = useTeacherClassDetails(visibleData);
 	const [scopeTab, setScopeTab] = useState<'taught' | 'scoped'>('taught');
 
-	const scopedClasses = data.scoped_classes || [];
-	const scopedCount = data.summary.scoped_student_count;
-	const permissionTags = data.permission_tags || [];
-	const schoolTags = data.school_tags || [];
+	const scopedClasses = visibleData.scoped_classes || [];
+	const scopedCount = visibleData.summary.scoped_student_count;
+	const permissionTags = visibleData.permission_tags || [];
+	const schoolTags = visibleData.school_tags || [];
 
 	useEffect(() => {
-		if (data.classes.length === 0 && scopedClasses.length > 0) {
+		if (visibleData.classes.length === 0 && scopedClasses.length > 0) {
 			setScopeTab('scoped');
 		} else if (scopeTab === 'scoped' && scopedClasses.length === 0) {
 			setScopeTab('taught');
 		}
-	}, [data.classes.length, scopedClasses.length, scopeTab]);
+	}, [visibleData.classes.length, scopedClasses.length, scopeTab]);
 
-	const displayedClasses = scopeTab === 'scoped' ? scopedClasses : data.classes;
+	const displayedClasses = scopeTab === 'scoped' ? scopedClasses : visibleData.classes;
 
 	const openClassResult = (projectId: string, classId: string, cardId?: string) => {
 		onNavigate(toPageTarget(classResultsPath({project: projectId, cls: classId, card: cardId})));
@@ -239,7 +286,7 @@ export function TeacherWorkspacePanel({
 								value={scopeTab}
 								onChange={v => setScopeTab(v as 'taught' | 'scoped')}
 								options={[
-									{value: 'taught', label: `本人任教（${data.classes.length}）`},
+									{value: 'taught', label: `本人任教（${visibleData.classes.length}）`},
 									{
 										value: 'scoped', label: scopedCount == null
 											? `权限范围（${scopedClasses.length}）`
@@ -256,7 +303,12 @@ export function TeacherWorkspacePanel({
 					</Space>
 				}
 				extra={
-					<Space size={8}>
+					<Space size={8} wrap>
+						{(hasArchived || showArchived) && (
+							<Checkbox checked={showArchived} onChange={e => setShowArchived(e.target.checked)}>
+								查看已归档考试
+							</Checkbox>
+						)}
 						<Button size='small' onClick={() => onNavigate('results')}>
 							成绩总览
 						</Button>
@@ -368,7 +420,7 @@ export function TeacherWorkspacePanel({
 					)}
 			</Card>
 
-			{data.recent_exams.length > 0 && (
+			{visibleData.recent_exams.length > 0 && (
 				<Card
 					title='任教班级历史考试记录'
 					extra={
@@ -380,8 +432,8 @@ export function TeacherWorkspacePanel({
 					<Table<TeacherRecentExam>
 						rowKey='project_id'
 						columnChooser={false}
-						pagination={data.recent_exams.length > 8 ? {pageSize: 8, showSizeChanger: false} : false}
-						dataSource={data.recent_exams}
+						pagination={visibleData.recent_exams.length > 8 ? {pageSize: 8, showSizeChanger: false} : false}
+						dataSource={visibleData.recent_exams}
 						columns={[
 							{
 								title: '考试项目',
@@ -390,6 +442,7 @@ export function TeacherWorkspacePanel({
 									<Space size={6}>
 										<BookOutlined />
 										<strong><ExamName name={name} id={row.project_id} /></strong>
+										{row.exam_status === 'archived' && <Tag style={{marginInlineEnd: 0}}>已归档</Tag>}
 									</Space>
 								),
 							},
@@ -518,7 +571,12 @@ export function TeacherWorkspacePanel({
 															<Card
 																key={exam.project_id}
 																size='small'
-																title={<ExamName name={exam.project_name} id={exam.project_id} />}
+																title={
+																	<Space size={6}>
+																		<ExamName name={exam.project_name} id={exam.project_id} />
+																		{exam.exam_status === 'archived' && <Tag style={{marginInlineEnd: 0}}>已归档</Tag>}
+																	</Space>
+																}
 																extra={
 																	<Space size={8}>
 																		<Button

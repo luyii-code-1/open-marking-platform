@@ -187,6 +187,9 @@ def _occupying_view(db, occ_sub: dict, occ_group: dict, mark_stats: dict[str, in
                 'sequence': p.get('sequence', 1),
                 'candidate_number': p.get('candidate_number'),
                 'image_url': f"/api/v1/pages/{p['id']}/image",
+                'recognition_osd': p.get('recognition_osd'),
+                'selections': p.get('selections') or {},
+                'absent_mark': bool(p.get('absent_mark')),
             })
     marks = mark_stats.get(occ_sub['id'], 0)
     return {
@@ -200,6 +203,7 @@ def _occupying_view(db, occ_sub: dict, occ_group: dict, mark_stats: dict[str, in
         'class_name': snap.get('class_name') or '',
         'grade_name': snap.get('grade_name') or '',
         'status': occ_sub.get('status') or 'ready',
+        'absent_mark': occ_sub.get('status') == 'absent',
         'mark_count': marks,
         'has_marks': marks > 0,
         'pages': occ_pages,
@@ -323,6 +327,7 @@ def list_workbench_items(
     group_id: str | None = None,
     view: Literal['pending', 'admitted', 'all'] = 'pending',
     q: str = '',
+    include_archived: bool = False,
     focus_page_id: str | None = None,
     focus_exception_id: str | None = None,
     focus_submission_id: str | None = None,
@@ -333,11 +338,15 @@ def list_workbench_items(
     term = (q or '').strip().lower()
     with connect() as db:
         db.execute('BEGIN')
-        projects = {p['id']: p for p in objects(db, 'projects')}
+        from .exam_status import project_views
         subjects = {s['id']: s for s in objects(db, 'subjects')}
         grades = {g['id']: g for g in objects(db, 'grades')}
         classes = {c['id']: c for c in objects(db, 'classes')}
         all_groups = {g['id']: g for g in objects(db, 'groups')}
+        projects = {
+            p['id']: p
+            for p in project_views(db, objects(db, 'projects'), list(subjects.values()), list(all_groups.values()))
+        }
         templates = {t['id']: t for t in objects(db, 'templates')}
 
         all_students_raw = objects(db, 'students')
@@ -465,17 +474,35 @@ def list_workbench_items(
         # Build group directory options with live pending counts
         group_options = []
         project_options_map = {}
+        explicit_archived_project_id = (
+            project_id
+            if project_id and (projects.get(project_id) or {}).get('exam_status') == 'archived'
+            else (
+                effective_project_id
+                if (focused_key or group_id) and effective_project_id and (projects.get(effective_project_id) or {}).get('exam_status') == 'archived'
+                else None
+            )
+        )
         for gid, grp in all_groups.items():
             subj = subjects.get(grp.get('subject_id')) or {}
             proj = projects.get(subj.get('project_id')) or {}
             if not proj:
+                continue
+            is_archived = proj.get('exam_status') == 'archived'
+            if is_archived and not include_archived and proj['id'] != explicit_archived_project_id:
                 continue
             tpl = templates.get(grp.get('template_id')) or {}
             if not tpl and not unpaired_sheets_by_group.get(gid) and not subs_by_group.get(gid):
                 continue
             anonymous = not uses_candidate_number(tpl) if tpl else False
             g_subs = subs_by_group.get(gid, [])
-            admitted_exc_count = sum(1 for s in g_subs if s['id'] in open_excs_by_sub)
+            admitted_exc_count = sum(
+                1 for s in g_subs
+                if s['id'] in open_excs_by_sub
+                or s.get('status') == 'identity_review'
+                or bool(s.get('identity_review'))
+                or (not anonymous and not s.get('student_id'))
+            )
             unpaired_count = len(unpaired_sheets_by_group.get(gid, {}))
             pending_total = unpaired_count + admitted_exc_count
             card_name = f"{subj.get('name') or ''}题卡" if (grp.get('is_default') or grp.get('name') == 'Default') else (grp.get('name') or '题卡')
@@ -489,6 +516,7 @@ def list_workbench_items(
                 'id': gid,
                 'project_id': proj['id'],
                 'project_name': proj.get('name') or '',
+                'exam_status': proj.get('exam_status') or 'in_progress',
                 'subject_id': subj.get('id') or '',
                 'subject_name': subj.get('name') or '',
                 'grade_name': grd_name,
@@ -611,20 +639,39 @@ def list_workbench_items(
                         'frozen': bool(grp.get('frozen')),
                     })
 
-            # 2) Admitted submissions (with open exceptions in 'pending', or all in 'admitted'/'all')
+            # 2) Admitted submissions (with open exceptions/identity_review in 'pending', or all in 'admitted'/'all')
             mark_stats = None
             for sub in g_subs:
                 s_key = _sub_key(sub['id'])
                 sub_excs = open_excs_by_sub.get(sub['id'], [])
-                has_open_exc = len(sub_excs) > 0
+                is_identity_hold = sub.get('status') == 'identity_review' or bool(sub.get('identity_review')) or (not anonymous and not sub.get('student_id'))
+                has_open_exc = len(sub_excs) > 0 or is_identity_hold
                 if view == 'pending' and not has_open_exc and s_key != focused_key:
                     continue
-                snap = sub.get('student_snapshot') or students_by_id.get(sub.get('student_id') or '') or {}
+                sub_sid = sub.get('student_id') or ''
+                snap = sub.get('student_snapshot') or (students_by_id.get(sub_sid) if sub_sid else None) or {}
                 cand = str(sub.get('candidate_number') or '')
                 sname = snap.get('name') or sub.get('student_name') or ''
                 cname = snap.get('class_name') or ''
                 reassigned = bool(sub.get('candidate_history'))
-                issue_text = '；'.join(str(e.get('reason') or '') for e in sub_excs if e.get('reason'))
+                hold_reasons = list((sub.get('identity_review') or {}).get('reasons') or sub.get('anomaly_reasons') or [])
+                exc_reasons = [str(e.get('reason') or '') for e in sub_excs if e.get('reason')]
+                issue_text = '；'.join(dict.fromkeys([*exc_reasons, *hold_reasons]))
+                if not has_open_exc:
+                    stage_label, stage_color = ('已入库·曾改绑', 'cyan') if reassigned else ('已入库', 'green')
+                elif not anonymous and not sub_sid:
+                    if not cand or set(cand) <= {'?'}:
+                        stage_label, stage_color = '未涂考号', 'red'
+                    elif '?' in cand or not valid_scan_number(cand, tpl):
+                        stage_label, stage_color = '考号缺位', 'red'
+                    else:
+                        stage_label, stage_color = '考号未匹配', 'volcano'
+                elif '科目标签' in issue_text:
+                    stage_label, stage_color = '缺少选科标签', 'orange'
+                elif '多份题卡' in issue_text or '重复' in issue_text:
+                    stage_label, stage_color = '同科重号', 'orange'
+                else:
+                    stage_label, stage_color = '已入库·异常待查', 'orange'
                 haystack = f"{s_key} {sub['id']} {cand} {sname} {cname} {scope_title} {issue_text}".lower()
                 if term and s_key != focused_key and term not in haystack:
                     continue
@@ -643,14 +690,16 @@ def list_workbench_items(
                     'candidate_number': cand,
                     'student_name': sname,
                     'class_name': cname,
+                    'unmatched_student': bool(not anonymous and not sub_sid),
+                    'status': sub.get('status') or 'ready',
                     'stage_group': 'blocked' if has_open_exc else 'uploaded',
-                    'stage_label': '已入库·异常待查' if has_open_exc else ('已入库·曾改绑' if reassigned else '已入库'),
-                    'stage_color': 'orange' if has_open_exc else ('cyan' if reassigned else 'green'),
+                    'stage_label': stage_label,
+                    'stage_color': stage_color,
                     'has_conflict': False,
                     'page_count': len(sub.get('pages') or []),
                     'expected_sides': int(tpl.get('sides') or 1),
                     'primary_issue': issue_text or (f'已评 {m_cnt} 题次' if m_cnt > 0 else '正常入库（支持核查原图或纠正易名登记）'),
-                    'issue_count': len(sub_excs),
+                    'issue_count': len(sub_excs) or len(hold_reasons),
                     'has_marks': m_cnt > 0,
                     'mark_count': m_cnt,
                     'frozen': bool(grp.get('frozen')),
@@ -801,7 +850,7 @@ def get_workbench_sheet(sheet_key: str, current=Depends(admin)):
             }
 
         suggestions = []
-        if not anonymous and not submission:
+        if not anonymous and (not submission or not submission.get('student_id')):
             suggestions = _candidate_similarity_suggestions(
                 current_cand,
                 template.get('candidate_length'),
@@ -810,6 +859,13 @@ def get_workbench_sheet(sheet_key: str, current=Depends(admin)):
                 occupied_by_sid,
                 {sid: grp_obj.get('name') or '' for sid, (_, grp_obj) in other_group_by_sid.items()},
             )
+
+        sel_issue = None
+        if bound_student and not anonymous:
+            from .scan_identity import subject_selection_issue
+            stu_obj = get(db, bound_student['id'], 'students')
+            if stu_obj:
+                sel_issue = subject_selection_issue(db, group, stu_obj)
 
         overrides = (submission or {}).get('objective_overrides') or {}
         page_views = [_build_page_view(p, questions, overrides) for p in pages]
@@ -856,6 +912,11 @@ def get_workbench_sheet(sheet_key: str, current=Depends(admin)):
             },
             'candidate_number': current_cand,
             'absent_mark': (submission.get('status') == 'absent') if submission else bool((front or {}).get('absent_mark')),
+            'unmatched_student': bool(submission and not anonymous and not submission.get('student_id')),
+            'identity_review': (submission or {}).get('identity_review'),
+            'anomaly_reasons': (submission or {}).get('anomaly_reasons') or list(((submission or {}).get('identity_review') or {}).get('reasons') or []),
+            'subject_selection_issue': sel_issue,
+            'subject_selection_waived': bool((submission or {}).get('subject_selection_waived')),
             'bound_student': bound_student,
             'mark_count': sub_marks,
             'has_marks': sub_marks > 0,
@@ -993,6 +1054,8 @@ def check_workbench_candidate(
         stu = student_view(db, idx[cand])
         roster_ids = {s['id'] for s in (group_students(db, group) or [])}
         in_roster = (stu['id'] in roster_ids) if roster_ids else True
+        from .scan_identity import subject_selection_issue
+        sel_issue = subject_selection_issue(db, group, idx[cand])
         student_payload = {
             'id': stu['id'],
             'name': stu.get('name') or '',
@@ -1000,6 +1063,7 @@ def check_workbench_candidate(
             'class_name': stu.get('class_name') or '',
             'grade_name': stu.get('grade_name') or '',
             'in_roster': in_roster,
+            'subject_selection_issue': sel_issue,
         }
 
         subject_id = group.get('subject_id')
@@ -1010,7 +1074,7 @@ def check_workbench_candidate(
                     continue
                 if not (osub.get('pages') or osub.get('status') == 'absent'):
                     continue
-                if osub.get('student_id') == stu['id'] or osub.get('candidate_number') == cand:
+                if osub.get('student_id') == stu['id'] or (cand and osub.get('candidate_number') == cand):
                     scope = 'same_group' if sgrp['id'] == group['id'] else 'other_group'
                     m_stats = submission_mark_stats(db, [osub])
                     return {
@@ -1031,7 +1095,11 @@ def check_workbench_candidate(
         return {
             'valid': True,
             'status': 'available',
-            'message': f"已匹配：{stu.get('name')}（{stu.get('class_name') or '未分班'}）· 当前未入库，可直接绑定",
+            'message': (
+                f"已匹配：{stu.get('name')}（{stu.get('class_name') or '未分班'}）· 注意：{sel_issue}"
+                if sel_issue
+                else f"已匹配：{stu.get('name')}（{stu.get('class_name') or '未分班'}）· 当前未入库，可直接绑定"
+            ),
             'student': student_payload,
             'occupying_submission': None,
         }
@@ -1221,8 +1289,9 @@ def save_and_admit_unpaired_sheet(body: dict, current=Depends(admin)):
                 'reassigned_occupying': reassigned_info,
             }
         student = resolve_scanned_students(db, group, [final_cand], missing_status=422)[final_cand]
+        waive_subject = body.get('waive_subject_selection') is True
         from .scan_identity import subject_selection_issue, check_page as check_identity_page
-        if issue := subject_selection_issue(db, group, student):
+        if not waive_subject and (issue := subject_selection_issue(db, group, student)):
             check_identity_page(db, front, current['id'])
             return {'saved': True, 'admitted': False, 'admit_error': issue,
                     'reassigned_occupying': reassigned_info}
@@ -1317,6 +1386,7 @@ def save_and_admit_unpaired_sheet(body: dict, current=Depends(admin)):
                     'pages': ordered_ids,
                     'status': 'absent' if is_absent else 'ready',
                     'attendance_source': 'scan_mark' if is_absent else 'scan',
+                    **({'subject_selection_waived': True, 'subject_selection_waived_by': current['id'], 'subject_selection_waived_at': now_ts, 'subject_selection_waived_reason': note} if waive_subject else {}),
                 },
                 current['id'],
             )
@@ -1472,6 +1542,8 @@ def save_admitted_submission(submission_id: str, body: dict, current=Depends(adm
             name_a, snap_a = submission.get('student_name') or '', submission.get('student_snapshot')
             cand_b, sid_b = other_sub.get('candidate_number') or '', other_sub.get('student_id') or ''
             name_b, snap_b = other_sub.get('student_name') or '', other_sub.get('student_snapshot')
+            if not sid_a or not sid_b:
+                raise HTTPException(422, '未匹配到学生的异常答卷不支持互换，请直接绑定正确准考证号')
 
             stu_a = get(db, sid_a, 'students')
             stu_b = get(db, sid_b, 'students')
@@ -1561,14 +1633,80 @@ def save_admitted_submission(submission_id: str, body: dict, current=Depends(adm
 
             if not anonymous and 'candidate_number' in body:
                 next_cand = str(body.get('candidate_number') or '').strip()
-                if next_cand and next_cand != (submission.get('candidate_number') or ''):
-                    from .corrections import reassign_submission_candidate
-                    transferred = reassign_submission_candidate(db, submission['id'], {
-                        'candidate_number': next_cand, 'reason': note,
-                        **{k: body[k] for k in ('expected_student_id', 'expected_candidate_number', 'target_student_id') if k in body},
-                    }, current)
-                    released_student = transferred.get('released_student')
-                    submission = require(db, submission['id'], 'submissions')
+                if next_cand and (next_cand != (submission.get('candidate_number') or '') or not submission.get('student_id')):
+                    if not submission.get('student_id'):
+                        if not valid_scan_number(next_cand, template):
+                            raise HTTPException(422, f'请填写 {template.get("candidate_length", 8)} 位数字准考证号')
+                        target_stu = resolve_scanned_students(db, group, [next_cand], missing_status=422)[next_cand]
+                        if 'target_student_id' in body and body['target_student_id'] != target_stu['id']:
+                            raise HTTPException(409, '目标考生资料已变化，请重新选择归属考生')
+                        subject_id = group.get('subject_id')
+                        subject_group_ids = {g['id'] for g in find(db, 'groups', subject_id=subject_id)} if subject_id else {group['id']}
+                        for other_gid in subject_group_ids:
+                            for other_sub in find(db, 'submissions', group_id=other_gid):
+                                if other_sub['id'] != submission['id'] and (
+                                    (other_sub.get('student_id') and other_sub.get('student_id') == target_stu['id'])
+                                    or (next_cand and other_sub.get('candidate_number') == next_cand)
+                                ):
+                                    raise HTTPException(409, f'考生「{target_stu.get("name") or next_cand}（{next_cand}）」在本科目已有答卷，请核对占用卷归属')
+                        enroll_students_in_group(db, group, [target_stu], current['id'])
+                        old_cand = submission.get('candidate_number') or ''
+                        snap_stu = student_view(db, target_stu)
+                        submission.update(
+                            candidate_number=next_cand,
+                            student_id=target_stu['id'],
+                            student_name=target_stu.get('name') or '',
+                            student_snapshot=snap_stu,
+                        )
+                        submission.pop('unmatched_student', None)
+                        submission.pop('subject_selection_waived', None)
+                        submission.pop('subject_selection_waived_by', None)
+                        submission.pop('subject_selection_waived_at', None)
+                        submission.pop('subject_selection_waived_reason', None)
+                        submission.setdefault('candidate_history', []).append({
+                            'old_candidate_number': old_cand,
+                            'new_candidate_number': next_cand,
+                            'old_student_id': '',
+                            'new_student_id': target_stu['id'],
+                            'reason': note,
+                            'actor': current['id'],
+                            'at': now_ts,
+                        })
+                        for pid in (submission.get('pages') or []):
+                            p = get(db, pid, 'pages')
+                            if p and p.get('side') == 'front':
+                                p['candidate_number'] = next_cand
+                                p['candidate_number_corrected'] = True
+                                p['correction_reason'] = note
+                                put(db, 'pages', p, current['id'])
+                        put(db, 'submissions', submission, current['id'])
+                        db.execute(
+                            'INSERT INTO audit(id,actor,action,object_id,body) VALUES(?,?,?,?,?)',
+                            (
+                                str(uuid4()), current['id'], 'submission_bind_unmatched_candidate', submission['id'],
+                                json.dumps({'group_id': group['id'], 'old_candidate_number': old_cand, 'new_candidate_number': next_cand, 'student_id': target_stu['id'], 'student_name': target_stu.get('name') or '', 'reason': note}, ensure_ascii=False),
+                            ),
+                        )
+                    else:
+                        from .corrections import reassign_submission_candidate
+                        transferred = reassign_submission_candidate(db, submission['id'], {
+                            'candidate_number': next_cand, 'reason': note,
+                            **{k: body[k] for k in ('expected_student_id', 'expected_candidate_number', 'target_student_id') if k in body},
+                        }, current)
+                        released_student = transferred.get('released_student')
+                        submission = require(db, submission['id'], 'submissions')
+                        submission.pop('subject_selection_waived', None)
+                        submission.pop('subject_selection_waived_by', None)
+                        submission.pop('subject_selection_waived_at', None)
+                        submission.pop('subject_selection_waived_reason', None)
+                        put(db, 'submissions', submission, current['id'])
+
+        if body.get('waive_subject_selection') is True and submission.get('student_id'):
+            submission['subject_selection_waived'] = True
+            submission['subject_selection_waived_by'] = current['id']
+            submission['subject_selection_waived_at'] = now_ts
+            submission['subject_selection_waived_reason'] = note
+            put(db, 'submissions', submission, current['id'])
 
         # Attendance change
         if attendance and 'absent_mark' in body:
@@ -1618,6 +1756,24 @@ def save_admitted_submission(submission_id: str, body: dict, current=Depends(adm
                     exc.update(status='resolved', resolution=note, resolved_at=now_ts)
                     put(db, 'exceptions', exc, current['id'])
             for pid in (submission.get('pages') or []):
+                p = get(db, pid, 'pages')
+                if p:
+                    p_changed = False
+                    if p.get('dual_recognition') == 'mismatch':
+                        p['dual_recognition'] = 'reviewed'
+                        p_changed = True
+                    if p.pop('external_mark_review', None) is not None:
+                        p_changed = True
+                    if p.pop('exception_reason', None) is not None:
+                        p_changed = True
+                    if p.get('scanner_anomalies') and not p.get('scanner_anomalies_resolved'):
+                        p['scanner_anomalies_resolved'] = True
+                        p_changed = True
+                    if p.get('status') in ('needs_review', 'quarantined'):
+                        p['status'] = 'recognized'
+                        p_changed = True
+                    if p_changed:
+                        put(db, 'pages', p, current['id'])
                 for exc in find(db, 'exceptions', page_id=pid, status='open'):
                     if exc.get('kind') != 'excellent':
                         exc.update(status='resolved', resolution=note, resolved_at=now_ts)
@@ -1626,11 +1782,22 @@ def save_admitted_submission(submission_id: str, body: dict, current=Depends(adm
         from .anomalies import check_submission
         check_submission(db, submission, current['id'])
         saved = sync_answer_slices(db, put(db, 'submissions', submission, current['id']), template, current['id'])
+        sel_issue = None
+        if saved.get('student_id') and not anonymous:
+            from .scan_identity import subject_selection_issue
+            stu_obj = get(db, saved['student_id'], 'students')
+            if stu_obj and not saved.get('subject_selection_waived'):
+                sel_issue = subject_selection_issue(db, group, stu_obj)
         snap = saved.get('student_snapshot') or {}
         return {
             'saved': True,
             'submission_id': saved['id'],
             'sheet_key': _sub_key(saved['id']),
+            'status': saved.get('status') or 'ready',
+            'released_to_marking': saved.get('status') == 'ready' and not saved.get('identity_review'),
+            'identity_review': saved.get('identity_review'),
+            'anomaly_reasons': saved.get('anomaly_reasons') or [],
+            'subject_selection_issue': sel_issue,
             'candidate_number': saved.get('candidate_number') or '',
             'student_name': snap.get('name') or saved.get('student_name') or '',
             'swapped': swapped_info,

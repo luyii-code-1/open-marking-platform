@@ -798,6 +798,7 @@ export function ObjectiveReview({
 	const projects = useResource<Row[]>(fixedGroupId ? null : '/projects', []);
 
 	const [schoolFilter, setSchoolFilter] = useState('');
+	const [showArchived, setShowArchived] = useState(false);
 	const [selectedProjectId, setSelectedProjectId] = useState(initialProjectId || '');
 	const [selectedGroupId, setSelectedGroupId] = useState(fixedGroupId || initialGroupId || '');
 	const [classId, setClassId] = useState('');
@@ -852,9 +853,18 @@ export function ObjectiveReview({
 		return [...set].sort().map(s => ({value: s, label: s}));
 	}, [tags.data, projects.data]);
 
+	const hasArchived = useMemo(
+		() => catalog.data.some(card => card.project_category !== 'statistics' && card.project_exam_status === 'archived'),
+		[catalog.data],
+	);
+
 	const examCards = useMemo(() => {
 		return catalog.data.filter(card => {
 			if (card.project_category === 'statistics') {
+				return false;
+			}
+
+			if (!showArchived && card.project_exam_status === 'archived' && card.project_id !== initialProjectId && card.id !== initialGroupId) {
 				return false;
 			}
 
@@ -866,13 +876,13 @@ export function ObjectiveReview({
 			const pSchools: string[] = proj?.school_tags || [];
 			return !pSchools.length || pSchools.includes(schoolFilter);
 		});
-	}, [catalog.data, schoolFilter, projectMap]);
+	}, [catalog.data, schoolFilter, projectMap, showArchived, initialProjectId, initialGroupId]);
 
 	const projectOptions = useMemo(() => {
 		const seen = new Map<string, string>();
 		examCards.forEach(c => {
 			if (!seen.has(c.project_id)) {
-				seen.set(c.project_id, c.project_name);
+				seen.set(c.project_id, c.project_exam_status === 'archived' ? `${c.project_name}（已归档）` : c.project_name);
 			}
 		});
 		return [...seen.entries()].map(([value, label]) => ({value, label}));
@@ -1120,6 +1130,24 @@ export function ObjectiveReview({
 									}
 								}}
 							/>
+							{(hasArchived || showArchived) && (
+								<Checkbox
+									checked={showArchived}
+									onChange={e => {
+										const next = e.target.checked;
+										setShowArchived(next);
+										if (!next) {
+											setSelectedProjectId('');
+											setSelectedGroupId('');
+											setInspectStudentId('');
+											setClassId('');
+											setSelectedRowKeys([]);
+										}
+									}}
+								>
+									显示已归档
+								</Checkbox>
+							)}
 						</>
 					)}
 					<Select

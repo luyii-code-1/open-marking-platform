@@ -453,7 +453,7 @@ def progress(db, template_id, question_id, assignment, user_id=None, review_mode
             tpl = db.execute("SELECT body FROM objects WHERE id=? AND kind='templates' AND deleted=0", (template_id,)).fetchone()
             if tpl:
                 from .review_pools import pool_effective_config
-                cfg = pool_effective_config(json.loads(tpl[0]), assignment)
+                cfg = pool_effective_config(json.loads(tpl[0]), assignment, db=db)
                 mode = cfg.get('review_mode', 'single') if cfg else 'single'
             else:
                 mode = assignment.get('review_mode', 'single')

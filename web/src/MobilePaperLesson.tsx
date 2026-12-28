@@ -637,6 +637,7 @@ export default function MobilePaperLesson({
 	const catalog = useResource<{projects: Row[]}>('/analysis/class-catalog', {projects: []});
 	const [choice, setChoice] = useState(initial);
 	const [scopeOpen, setScopeOpen] = useState(false);
+	const [showArchived, setShowArchived] = useState(false);
 
 	useEffect(() => {
 		setChoice(initial);
@@ -683,8 +684,10 @@ export default function MobilePaperLesson({
 		);
 	}
 
-	const projects = lessonProjects(catalog.data.projects || []);
-	if (!projects.length) {
+	const allProjects = lessonProjects(catalog.data.projects || []);
+	const hasArchived = allProjects.some(p => p.exam_status === 'archived');
+	const projects = showArchived ? allProjects : allProjects.filter(p => p.exam_status !== 'archived' || p.id === choice.project);
+	if (!allProjects.length) {
 		return (
 			<>
 				{navBar}
@@ -701,11 +704,17 @@ export default function MobilePaperLesson({
 
 	if (!choice.project || !choice.cls || !choice.card) {
 		return <>{navBar}<main className='m-adm-body'>
-			<LessonScopeWizard projects={projects} initial={choice} onStart={updateChoice} />
+			<LessonScopeWizard
+				projects={allProjects}
+				initial={choice}
+				showArchived={showArchived}
+				onShowArchivedChange={setShowArchived}
+				onStart={updateChoice}
+			/>
 		</main></>;
 	}
 
-	const matchedProject = projects.find(p => p.id === choice.project);
+	const matchedProject = allProjects.find(p => p.id === choice.project);
 	if (!matchedProject) {
 		return (
 			<>
@@ -806,12 +815,26 @@ export default function MobilePaperLesson({
 					</div>
 					<div className='m-adm-popup-body'>
 						<div>
-							<div style={{fontSize: 13, color: 'var(--adm-color-text-secondary)', marginBottom: 6}}>讲评考试</div>
+							<div style={{
+								display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6,
+							}}>
+								<span style={{fontSize: 13, color: 'var(--adm-color-text-secondary)'}}>讲评考试</span>
+								{(hasArchived || showArchived) && (
+									<Button size='mini' fill='none' color='primary' onClick={() => setShowArchived(v => !v)}>
+										{showArchived ? '隐藏已归档' : '显示已归档'}
+									</Button>
+								)}
+							</div>
 							<Selector
 								aria-label='讲评考试'
 								columns={1}
 								value={[project.id]}
-								options={projects.map(p => ({label: <ExamName name={p.name} id={p.id} />, value: p.id}))}
+								options={projects.map(p => ({
+									label: p.exam_status === 'archived'
+										? <Space align='center' style={{'--gap': '6px'}}><ExamName name={p.name} id={p.id} /><Tag fill='outline'>已归档</Tag></Space>
+										: <ExamName name={p.name} id={p.id} />,
+									value: p.id,
+								}))}
 								onChange={arr => arr[0] && updateChoice({project: arr[0]})}
 							/>
 						</div>

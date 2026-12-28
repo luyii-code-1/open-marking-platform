@@ -10,6 +10,7 @@ import {sanitizeRichHtml} from './sanitizeRichHtml';
 export const SHEET_BODY_BOTTOM = 282;
 export const HEADER_LINE_STEP = 3.4;
 export const DEFAULT_SUBJECTIVE_INSET_X = 3.5;
+export const LINE_BOTTOM_PAD = 1.2;
 
 export function subjectiveInsetXMm(template: Pick<Template, 'typography'>): number {
 	const raw = template.typography?.subjective_padding_x;
@@ -604,23 +605,140 @@ export function subjectiveRequiredHeightMm(
 
 	const style = question.style || 'line';
 	if (style === 'line') {
+		const spacing = typeof question.line_spacing === 'number' && Number.isFinite(question.line_spacing) ? clamp(question.line_spacing, 5, 20) : 8.5;
+		let lineBaseHeight = headerTopMm + extraHeightMm + topPad + textHeight + imageHeight;
+		if (customBox) {
+			lineBaseHeight = Math.max(lineBaseHeight, customBox.y + customBox.height + LINE_BOTTOM_PAD);
+		}
+
 		if (question.line_fill) {
-			const spacing = typeof question.line_spacing === 'number' && Number.isFinite(question.line_spacing) ? clamp(question.line_spacing, 5, 20) : 8.5;
 			if (forValidation) {
-				return Math.ceil((baseHeight + spacing) * 1000) / 1000;
+				return Math.ceil((lineBaseHeight + spacing + LINE_BOTTOM_PAD) * 1000) / 1000;
 			}
 
 			const lines = Math.max(1, Math.min(100, Math.round(overrideLines ?? question.lines ?? 5)));
-			return Math.ceil(Math.max(baseHeight + spacing, headerTopMm + 2.5 + extraHeightMm + (lines * spacing)) * 1000) / 1000;
+			return Math.ceil((lineBaseHeight + (lines * spacing) + LINE_BOTTOM_PAD) * 1000) / 1000;
 		}
 
 		const lines = Math.max(0, Math.min(100, Math.round(overrideLines ?? question.lines ?? 5)));
-		const answerHeight = lines === 0 ? 0 : forValidation ? Math.max(0, lines - 1) * 7.2 : lines * 8.5;
-		return Math.ceil((baseHeight + answerHeight) * 1000) / 1000;
+		const answerHeight = lines === 0 ? 0 : forValidation ? Math.max(0, lines - 1) * Math.min(7.2, spacing) : lines * spacing;
+		return Math.ceil((lineBaseHeight + answerHeight + LINE_BOTTOM_PAD) * 1000) / 1000;
 	}
 
 	const answerHeight = style === 'grid' ? Math.max(4, Math.min(20, question.cell_size ?? 8)) : 0;
 	return Math.ceil((baseHeight + answerHeight) * 1000) / 1000;
+}
+
+export function fitLineModeHeightMm(
+	template: Template,
+	question: Pick<Question, 'number' | 'print_label' | 'note' | 'show_number' | 'content_html' | 'image_asset_id' | 'image_height' | 'image_box' | 'style' | 'lines' | 'line_spacing' | 'line_fill' | 'cell_size'>,
+	widthMm: number,
+	candidateHeightMm?: number,
+	maxHeightMm?: number,
+	isAutoCont = false,
+): number {
+	const fontSize = templateFontSizePt(template, 'subjective');
+	const leading = template.leading ?? Math.max(fontSize, 18);
+	const insetX = subjectiveInsetXMm(template);
+	const fontCss = templateFontStack(template, 'subjective');
+	const showNumber = !isAutoCont && question.show_number !== false;
+	const label = String(question.print_label || question.number || '');
+	const {headerTopMm, extraHeightMm} = isAutoCont
+		? {headerTopMm: 2.0, extraHeightMm: 0}
+		: subjectiveHeaderHeightMm(showNumber, label, question.note, widthMm);
+	const trimmedHtml = trimNoteHtml(question.content_html || '');
+	const textHeight = trimmedHtml ? measureHtmlHeightMm(trimmedHtml, Math.max(6, widthMm - (2 * insetX)), fontSize, leading, true, fontCss) : 0;
+	const topPad = trimmedHtml ? subjectiveRichTopPadMm(trimmedHtml, fontSize, leading) : 0;
+	const hasImage = !isAutoCont && !!question.image_asset_id;
+	const customBox = hasImage && question.image_box && typeof question.image_box.y === 'number' && typeof question.image_box.height === 'number' ? question.image_box : null;
+	const imageHeight = hasImage && !customBox ? Math.max(0, question.image_height ?? 25) : 0;
+	const spacing = typeof question.line_spacing === 'number' && Number.isFinite(question.line_spacing) ? clamp(question.line_spacing, 5, 20) : 8.5;
+	let lineBase = headerTopMm + extraHeightMm + topPad + textHeight + (question.line_fill ? 0 : imageHeight);
+	if (customBox) {
+		lineBase = Math.max(lineBase, customBox.y + customBox.height + LINE_BOTTOM_PAD);
+	}
+
+	const rawLines = question.line_fill
+		? (candidateHeightMm !== undefined
+			? Math.max(1, Math.round((candidateHeightMm - lineBase - LINE_BOTTOM_PAD) / spacing))
+			: Math.max(1, Math.min(100, Math.round(question.lines ?? 5))))
+		: Math.max(0, Math.min(100, Math.round(question.lines ?? 5)));
+	let fitted = lineBase + (rawLines * spacing) + LINE_BOTTOM_PAD;
+	if (maxHeightMm !== undefined && Number.isFinite(maxHeightMm)) {
+		if (question.line_fill) {
+			const maxLines = Math.max(1, Math.floor(((maxHeightMm - lineBase - LINE_BOTTOM_PAD) + 0.05) / spacing));
+			const clampedLines = Math.min(rawLines, maxLines);
+			fitted = Math.min(maxHeightMm, lineBase + (clampedLines * spacing) + LINE_BOTTOM_PAD);
+		} else {
+			fitted = Math.min(maxHeightMm, fitted);
+		}
+	}
+
+	return round3(Math.max(12, Math.ceil(fitted * 1000) / 1000));
+}
+
+export function snapLineFillResize(
+	template: Template,
+	question: Question,
+	regionIndex: number,
+	rect: Region,
+	resizeEdge: 'top' | 'bottom',
+): Region {
+	const baseRegion = question.regions[regionIndex] || rect;
+	const rcfg = resolveRegionConfig(question, baseRegion, regionIndex);
+	if (rcfg.style !== 'line' || !rcfg.line_fill) {
+		return rect;
+	}
+
+	const bounds = columnBounds(template, rect.page, rect.x + (rect.width / 2));
+	const maxH = resizeEdge === 'top'
+		? Math.max(12, (rect.y + rect.height) - bounds.top)
+		: Math.max(12, bounds.bottom - rect.y);
+	const nextH = fitLineModeHeightMm(
+		template,
+		{
+			number: question.number,
+			print_label: question.print_label,
+			note: rcfg.note,
+			show_number: rcfg.show_number,
+			content_html: rcfg.content_html,
+			image_asset_id: rcfg.image_asset_id,
+			image_height: rcfg.image_height,
+			image_box: rcfg.image_box,
+			style: rcfg.style,
+			lines: rcfg.lines,
+			line_spacing: rcfg.line_spacing,
+			line_fill: rcfg.line_fill,
+			cell_size: rcfg.cell_size,
+		},
+		rect.width,
+		rect.height,
+		maxH,
+		rcfg.is_auto_cont,
+	);
+	if (resizeEdge === 'top') {
+		const fixedBottom = rect.y + rect.height;
+		const nextY = round3(Math.max(bounds.top, fixedBottom - nextH));
+		const adjustedH = round3(fixedBottom - nextY);
+		const oldBox = baseRegion.image_box;
+		const nextImageBox = oldBox
+			? adjustImageBoxForTopResize(oldBox, baseRegion.y, nextY, adjustedH)
+			: undefined;
+		return {
+			...rect,
+			y: nextY,
+			height: adjustedH,
+			min_height: adjustedH,
+			anchor_y: nextY,
+			...(nextImageBox ? {image_box: nextImageBox} : {}),
+		};
+	}
+
+	return {
+		...rect,
+		height: nextH,
+		min_height: nextH,
+	};
 }
 
 export function uniformSubjectiveWidths(template: Template): Template {
@@ -794,7 +912,22 @@ export function resolveRegionConfig(question: Question, region: Region | undefin
 	};
 }
 
-export function syncSubjectiveQuestionHeights(template: Template, targetIds?: Set<string>): Template {
+function adjustImageBoxForTopResize(box: ImageBox, oldY: number, newY: number, newHeight: number): ImageBox {
+	const clampedH = Math.max(4, Math.min(newHeight, box.height));
+	const shiftedY = box.y + (oldY - newY);
+	const clampedY = clamp(shiftedY, 0, Math.max(0, newHeight - clampedH));
+	return {
+		...box,
+		y: round3(clampedY),
+		height: round3(clampedH),
+	};
+}
+
+export function syncSubjectiveQuestionHeights(
+	template: Template,
+	targetIds?: Set<string>,
+	options?: {fitLineHeight?: boolean; fitRegionIndex?: number; snapLineFillFromCurrent?: boolean},
+): Template {
 	const questions = template.questions.map(q => {
 		if (q.type !== 'subjective' || (targetIds && !targetIds.has(q.id))) {
 			return q;
@@ -809,35 +942,59 @@ export function syncSubjectiveQuestionHeights(template: Template, targetIds?: Se
 		}
 
 		const nextRegions = q.regions.map((r, idx) => {
-			const {left, width} = columnBounds(template, r.page, r.x);
+			const {left, width, bottom} = columnBounds(template, r.page, r.x + (r.width / 2));
 			const rcfg = resolveRegionConfig(q, r, idx);
-			const req = subjectiveRequiredHeightMm(
-				template,
-				{
-					number: q.number,
-					print_label: q.print_label,
-					note: rcfg.note,
-					show_number: rcfg.show_number,
-					content_html: rcfg.content_html,
-					image_asset_id: rcfg.image_asset_id,
-					image_height: rcfg.image_height,
-					image_box: rcfg.image_box,
-					style: rcfg.style,
-					lines: rcfg.lines,
-					line_spacing: rcfg.line_spacing,
-					line_fill: rcfg.line_fill,
-					cell_size: rcfg.cell_size,
-				},
-				width,
-				rcfg.lines,
-			);
-			const nextHeight = round3(Math.max(12, req));
+			const qMetrics = {
+				number: q.number,
+				print_label: q.print_label,
+				note: rcfg.note,
+				show_number: rcfg.show_number,
+				content_html: rcfg.content_html,
+				image_asset_id: rcfg.image_asset_id,
+				image_height: rcfg.image_height,
+				image_box: rcfg.image_box,
+				style: rcfg.style,
+				lines: rcfg.lines,
+				line_spacing: rcfg.line_spacing,
+				line_fill: rcfg.line_fill,
+				cell_size: rcfg.cell_size,
+			};
+			const req = subjectiveRequiredHeightMm(template, qMetrics, width, rcfg.lines);
+			const shouldFitLine =
+				options?.fitLineHeight === true
+				&& (options.fitRegionIndex === undefined || options.fitRegionIndex === idx)
+				&& rcfg.style === 'line';
+			if (shouldFitLine) {
+				const maxH = Math.max(12, bottom - r.y);
+				const fitted = fitLineModeHeightMm(
+					template,
+					qMetrics,
+					width,
+					rcfg.line_fill && options.snapLineFillFromCurrent ? r.height : undefined,
+					rcfg.line_fill ? maxH : undefined,
+					rcfg.is_auto_cont,
+				);
+				const nextHeight = round3(Math.max(12, fitted));
+				return {
+					...r,
+					x: left,
+					width,
+					height: nextHeight,
+					min_height: nextHeight,
+				};
+			}
+
+			// Preserve user-customized heights; only expand when below minimum required height.
+			const currentH = typeof r.height === 'number' && Number.isFinite(r.height) ? r.height : 12;
+			const nextHeight = round3(Math.max(currentH, 12, req));
+			const prevMin = typeof r.min_height === 'number' && Number.isFinite(r.min_height) ? r.min_height : currentH;
+			const nextMin = round3(Math.max(12, Math.min(nextHeight, Math.max(prevMin, req))));
 			return {
 				...r,
 				x: left,
 				width,
 				height: nextHeight,
-				min_height: nextHeight,
+				min_height: nextMin,
 			};
 		});
 		return {...q, regions: nextRegions};
@@ -845,12 +1002,52 @@ export function syncSubjectiveQuestionHeights(template: Template, targetIds?: Se
 	return {...template, questions};
 }
 
-export function subjectiveRegion(template: Template, page: number, start: Point, end: Point, existing?: Region, resize = false): Region {
-	const {left, width, top, bottom} = columnBounds(template, page, existing ? (resize ? existing.x : existing.x + end.x - start.x) : start.x);
+export function subjectiveRegion(
+	template: Template,
+	page: number,
+	start: Point,
+	end: Point,
+	existing?: Region,
+	resize: boolean | 'top' | 'bottom' = false,
+): Region {
+	const dx = end.x - start.x;
+	const dy = end.y - start.y;
+	const isResize = Boolean(resize);
+	const anchorX = existing
+		? (isResize ? existing.x + (existing.width / 2) : existing.x + dx + (existing.width / 2))
+		: start.x;
+	const {left, width, top, bottom} = columnBounds(template, page, anchorX);
 	const a = clamp(start.y, top, bottom),
 		b = clamp(end.y, top, bottom);
-	const y = existing ? (resize ? existing.y : clamp(existing.y + end.y - start.y, top, Math.max(top, bottom - existing.height))) : Math.min(a, b);
-	const height = existing ? (resize ? clamp(end.y - existing.y, 8, bottom - existing.y) : existing.height) : Math.max(12, Math.abs(b - a));
+	let y: number;
+	let height: number;
+	let nextImageBox: ImageBox | undefined;
+	if (!existing) {
+		y = Math.min(a, b);
+		height = Math.max(12, Math.abs(b - a));
+	} else if (resize === 'top') {
+		const fixedBottom = existing.y + existing.height;
+		y = clamp(end.y, top, Math.max(top, fixedBottom - 8));
+		height = Math.max(8, fixedBottom - y);
+		if (existing.image_box) {
+			nextImageBox = adjustImageBoxForTopResize(existing.image_box, existing.y, round3(y), round3(height));
+		}
+	} else if (isResize) {
+		y = existing.y;
+		height = clamp(end.y - existing.y, 8, bottom - existing.y);
+		if (existing.image_box && existing.image_box.y + existing.image_box.height > height) {
+			const clampedH = Math.max(4, Math.min(height, existing.image_box.height));
+			nextImageBox = {
+				...existing.image_box,
+				y: round3(Math.max(0, height - clampedH)),
+				height: round3(clampedH),
+			};
+		}
+	} else {
+		y = clamp(existing.y + dy, top, Math.max(top, bottom - existing.height));
+		height = existing.height;
+	}
+
 	const next: Region = {
 		...existing,
 		page,
@@ -862,15 +1059,17 @@ export function subjectiveRegion(template: Template, page: number, start: Point,
 		anchor_page: page,
 		anchor_x: left,
 		anchor_y: round3(y),
+		...(nextImageBox ? {image_box: nextImageBox} : {}),
 	};
 	return existing ? next : createFreshSubjectiveRegion(next);
 }
 
 export function noteRegion(template: Template, page: number, start: Point, end: Point, existing?: PrintNote | Region, _resize = false): Region {
-	const {left, width, top, bottom} = columnBounds(template, page, existing ? existing.x + end.x - start.x : start.x);
+	const anchorX = existing ? existing.x + (end.x - start.x) + (existing.width / 2) : start.x;
+	const {left, width, top, bottom} = columnBounds(template, page, anchorX);
 	const height = existing ? Math.max(5.5, existing.height) : 5.5;
 	const rawY = existing ? existing.y + end.y - start.y : Math.min(start.y, end.y);
-	const overlay = existing ? (!('overlay' in existing) || isOverlayNote(existing)) : true;
+	const overlay = existing ? (!('overlay' in existing) || isOverlayNote(existing)) : false;
 	const minY = overlay ? 0 : top;
 	const maxY = Math.max(minY, (overlay ? 297 : bottom) - height);
 	const y = clamp(Math.round(rawY * 2) / 2, minY, maxY);
@@ -1019,7 +1218,7 @@ export function initialNoteRegion(template: Template, currentPage: number, id = 
 		width: slot.width,
 		height: 5.5,
 		html: '',
-		overlay: true,
+		overlay: false,
 	};
 }
 
@@ -1160,6 +1359,82 @@ function slotObstacles(template: Template, qid: string, slot: ColumnSlot): {y0: 
 		.sort((a, b) => a.y0 - b.y0);
 }
 
+const REGION_CONFIG_FIELDS = [
+	'style',
+	'line_fill',
+	'line_spacing',
+	'lines',
+	'cell_size',
+	'show_number',
+	'note',
+	'content_html',
+	'image_asset_id',
+	'image_height',
+	'image_box',
+	'part_number',
+	'print_part',
+] as const;
+
+function copyRegionConfig(source?: Region): Partial<Region> {
+	if (!source) {
+		return {};
+	}
+
+	const out: Partial<Region> = {};
+	for (const key of REGION_CONFIG_FIELDS) {
+		if (key in source && source[key] !== undefined) {
+			(out as Record<string, unknown>)[key] = source[key];
+		}
+	}
+
+	return out;
+}
+
+const SPLIT_DERIVED_KEYS = new Set([
+	'auto_split',
+	'total_height',
+	'split_content',
+	'split_content_source',
+	'split_content_only',
+	'split_total_lines',
+	'split_lines_source',
+]);
+
+function restoreMergedRegionConfig(existing: Region[]): Partial<Region> {
+	const first = existing[0] || ({} as Region);
+	const base = copyRegionConfig(first);
+	const hasSplitContent = existing.some(r => r.split_content);
+	if (hasSplitContent) {
+		const joinedHtml = existing.map(r => r.content_html || '').join('');
+		if (joinedHtml || 'content_html' in first) {
+			base.content_html = joinedHtml;
+		}
+	}
+
+	const rec = first as Record<string, unknown>;
+	if (typeof rec.split_total_lines === 'number' && rec.split_total_lines > 0) {
+		base.lines = rec.split_total_lines;
+	} else if (hasSplitContent && existing.every(r => typeof r.lines === 'number')) {
+		const summed = existing.reduce((s, r) => s + (r.lines || 0), 0);
+		if (summed > 0) {
+			base.lines = summed;
+		}
+	}
+
+	return base;
+}
+
+function stripSplitMeta(region: Region): Region {
+	const out: Record<string, unknown> = {};
+	for (const [k, v] of Object.entries(region)) {
+		if (!SPLIT_DERIVED_KEYS.has(k)) {
+			out[k] = v;
+		}
+	}
+
+	return out as Region;
+}
+
 function splitAcrossSlotsFromAnchor(
 	template: Template,
 	qid: string,
@@ -1167,6 +1442,8 @@ function splitAcrossSlotsFromAnchor(
 	startY: number,
 	totalHeight: number,
 	minFirstH: number,
+	baseConfig?: Region,
+	existingSegments?: Region[],
 ): Region[] {
 	const slots = allSlots(template);
 	if (!slots.length) {
@@ -1220,9 +1497,46 @@ function splitAcrossSlotsFromAnchor(
 		remaining = round3(remaining - segH);
 	}
 
+	const mergedCfg = existingSegments?.length ? restoreMergedRegionConfig(existingSegments) : copyRegionConfig(baseConfig);
 	if (result.length > 1) {
 		const finalTotal = round3(result.reduce((s, r) => s + r.height, 0));
-		return result.map(r => ({...r, auto_split: true, total_height: finalTotal}));
+		const preservePerSegSplit = !!existingSegments && existingSegments.length === result.length && existingSegments.some(r => r.split_content);
+		const firstRec = (existingSegments?.[0] || {}) as Record<string, unknown>;
+		return result.map((r, idx) => {
+			if (preservePerSegSplit) {
+				const oldR = existingSegments[idx];
+				return {
+					...stripSplitMeta(oldR),
+					...r,
+					auto_split: true,
+					total_height: finalTotal,
+					split_content: true,
+					...(idx === 0 && firstRec.split_content_source !== undefined ? {split_content_source: firstRec.split_content_source} : {}),
+					...(idx === 0 && firstRec.split_total_lines !== undefined ? {split_total_lines: firstRec.split_total_lines} : {}),
+					...(idx === 0 && firstRec.split_lines_source !== undefined ? {split_lines_source: firstRec.split_lines_source} : {}),
+				} as Region;
+			}
+
+			return idx === 0
+				? {
+					...mergedCfg,
+					...r,
+					auto_split: true,
+					total_height: finalTotal,
+				}
+				: {
+					...r,
+					auto_split: true,
+					total_height: finalTotal,
+				};
+		});
+	}
+
+	if (result.length === 1) {
+		return [{
+			...mergedCfg,
+			...result[0],
+		}];
 	}
 
 	return result;
@@ -1233,7 +1547,7 @@ export function moveLinkedSplitRegions(
 	question: Question,
 	regionIndex: number,
 	targetRect: Region,
-	resize: boolean,
+	resize: boolean | 'top' | 'bottom',
 ): Region[] {
 	const existing = question.regions || [];
 	const oldSeg = existing[regionIndex];
@@ -1246,24 +1560,53 @@ export function moveLinkedSplitRegions(
 		return existing;
 	}
 
+	const isAutoSplit = existing.length > 1 && existing.some(r => r.auto_split);
+	const isResize = Boolean(resize);
+	const targetSlot = columnBounds(template, targetRect.page, targetRect.x + (targetRect.width / 2));
+
+	// Keep single non-split regions cleanly in their target slot with all attributes intact.
+	if (!isAutoSplit && existing.length === 1) {
+		if (isResize || targetRect.height <= targetSlot.bottom - targetSlot.top + 0.001) {
+			const nextY = round3(clamp(targetRect.y, targetSlot.top, Math.max(targetSlot.top, targetSlot.bottom - targetRect.height)));
+			const nextH = round3(targetRect.height);
+			const updated: Region = {
+				...oldSeg,
+				page: targetRect.page,
+				x: targetSlot.left,
+				y: nextY,
+				width: targetSlot.width,
+				height: nextH,
+				min_height: nextH,
+				anchor_page: targetRect.page,
+				anchor_x: targetSlot.left,
+				anchor_y: nextY,
+				...(targetRect.image_box !== undefined ? {image_box: targetRect.image_box} : {}),
+			};
+			return [updated];
+		}
+	}
+
 	const minFirstH = Math.max(18, Math.min(24, subjectiveRequiredHeightMm(template, {...question, lines: 1, line_fill: true}, slots[0].width)));
 	const currentTotal =
 		existing.length > 1 && typeof existing[0].total_height === 'number' && existing[0].total_height > 0
 			? existing[0].total_height
 			: existing.reduce((s, r) => s + r.height, 0);
 
-	if (resize) {
+	if (isResize) {
 		const deltaH = targetRect.height - oldSeg.height;
 		const nextTotal = Math.max(minFirstH, round3(currentTotal + deltaH));
 		const anchor = existing[0];
-		const anchorIdx = slotIndexFor(slots, anchor.page, anchor.x);
-		const split = splitAcrossSlotsFromAnchor(template, question.id, anchorIdx, anchor.y, nextTotal, minFirstH);
+		const anchorIdx = resize === 'top' && regionIndex === 0
+			? slotIndexFor(slots, targetRect.page, targetRect.x)
+			: slotIndexFor(slots, anchor.page, anchor.x);
+		const anchorY = resize === 'top' && regionIndex === 0 ? targetRect.y : anchor.y;
+		const split = splitAcrossSlotsFromAnchor(template, question.id, anchorIdx, anchorY, nextTotal, minFirstH, anchor, existing);
 		return split.length ? split : existing;
 	}
 
 	if (regionIndex === 0) {
 		const targetIdx = slotIndexFor(slots, targetRect.page, targetRect.x);
-		const split = splitAcrossSlotsFromAnchor(template, question.id, targetIdx, targetRect.y, currentTotal, minFirstH);
+		const split = splitAcrossSlotsFromAnchor(template, question.id, targetIdx, targetRect.y, currentTotal, minFirstH, existing[0], existing);
 		return split.length ? split : existing;
 	}
 
@@ -1276,6 +1619,6 @@ export function moveLinkedSplitRegions(
 	const shiftedAnchorIdx = clamp(anchorIdx + (newIdx - oldIdx), 0, slots.length - 1);
 	const shiftedSlot = slots[shiftedAnchorIdx];
 	const nextAnchorY = clamp(anchor.y + dy, shiftedSlot.top, Math.max(shiftedSlot.top, shiftedSlot.bottom - minFirstH));
-	const split = splitAcrossSlotsFromAnchor(template, question.id, shiftedAnchorIdx, nextAnchorY, currentTotal, minFirstH);
+	const split = splitAcrossSlotsFromAnchor(template, question.id, shiftedAnchorIdx, nextAnchorY, currentTotal, minFirstH, anchor, existing);
 	return split.length ? split : existing;
 }

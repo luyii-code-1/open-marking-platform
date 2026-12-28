@@ -115,7 +115,18 @@ def topics(person,scope,previous,kind,body):
     return set()
 
 
-_CONTROL_EVENT_TYPES = frozenset({'closing', 'chat_kicked', 'chat_watch_revoked', 'chat_denied', 'session_ended'})
+_CONTROL_EVENT_TYPES = frozenset({
+    'closing',
+    'chat_kicked',
+    'chat_watch_revoked',
+    'chat_watch_invite',
+    'chat_watch_invite_response',
+    'chat_denied',
+    'chat_voice_denied',
+    'chat_screen_state_failed',
+    'chat_settings_updated',
+    'session_ended',
+})
 
 
 def _reject_json_constant(token: str):
@@ -149,6 +160,8 @@ class Client:
     chat_state:dict=field(default_factory=lambda:{'status':'marking','completed_count':0,'sharing':False,'voice_joined':False,'muted':True,'speaking':False})
     current_shared_task_id:str|None=None
     watch_viewers:set[str]=field(default_factory=set)
+    pending_watch_requests:set[str]=field(default_factory=set)
+    pending_watch_invites:set[str]=field(default_factory=set)
     queue:asyncio.Queue=field(default_factory=lambda:asyncio.Queue(maxsize=64))
 
     def offer(self,value):
@@ -249,8 +262,8 @@ def can_join_review_chat(person, template_id: str, question_id: str) -> bool:
         return False
     with connect() as db:
         from .db import get
-        from .review_chat import has_chat_question_permission, is_chat_enabled
-        if not is_chat_enabled(db):
+        from .review_chat import get_chat_setting, has_chat_question_permission, is_any_module_enabled
+        if not is_any_module_enabled(get_chat_setting(db)):
             return False
         template = get(db, template_id, 'templates')
         if not template:
@@ -358,15 +371,16 @@ class Hub:
     def _is_authorized_viewer(self, sharer: Client, viewer: Client) -> bool:
         if sharer is viewer or sharer.chat_scope is None or sharer.chat_scope != viewer.chat_scope:
             return False
-        if sharer.chat_state.get('sharing'):
-            return True
         return viewer.client_id in sharer.watch_viewers
 
     def _revoke_watch_viewers(self, sharer: Client, scope: tuple[str, str] | None):
+        sharer.pending_watch_invites.clear()
         if not sharer.watch_viewers:
             return
         revoked_ids = list(sharer.watch_viewers)
         sharer.watch_viewers.clear()
+        sharer.current_shared_task_id = None
+        sharer.chat_state = {**sharer.chat_state, 'sharing': False}
         if scope is None:
             return
         payload = {
@@ -380,9 +394,67 @@ class Hub:
             if peer is not None:
                 peer.offer(payload)
 
-    def _prune_viewer_from_sharers(self, viewer_client_id: str):
+    def _prune_viewer_from_sharers(self, viewer_client_id: str, scope: tuple[str, str] | None = None):
+        touched_scopes = set()
         for c in tuple(self.clients):
+            was_viewer = viewer_client_id in c.watch_viewers
             c.watch_viewers.discard(viewer_client_id)
+            c.pending_watch_requests.discard(viewer_client_id)
+            c.pending_watch_invites.discard(viewer_client_id)
+            if was_viewer:
+                has_viewers = bool(c.watch_viewers)
+                c.chat_state = {**c.chat_state, 'sharing': has_viewers}
+                if not has_viewers:
+                    c.current_shared_task_id = None
+                if scope is None or c.chat_scope == scope:
+                    if c.chat_scope is not None:
+                        touched_scopes.add(c.chat_scope)
+        return touched_scopes
+
+    def _clear_client_watch_state(self, client: Client, old_scope: tuple[str, str] | None):
+        self._revoke_watch_viewers(client, old_scope)
+        client.pending_watch_requests.clear()
+        client.pending_watch_invites.clear()
+        return self._prune_viewer_from_sharers(client.client_id)
+
+    def _apply_chat_settings_on_loop(self, settings: dict):
+        from .review_chat import is_any_module_enabled, public_setting_payload
+        clean = public_setting_payload(settings)
+        broadcast = {'type': 'chat_settings_updated', 'settings': clean}
+        for c in tuple(self.clients):
+            c.offer(broadcast)
+        if not is_any_module_enabled(clean):
+            reason = '阅卷聊天室已关闭' if not clean['enabled'] else '阅卷聊天室功能已全部关闭'
+            self._evict_clients_on_loop(lambda _c: True, reason)
+            return
+        touched_scopes = set()
+        if not clean['voice_enabled']:
+            for c in tuple(self.clients):
+                if c.chat_scope and (c.chat_state.get('voice_joined') or not c.chat_state.get('muted', True) or c.chat_state.get('speaking')):
+                    c.chat_state = {**c.chat_state, 'voice_joined': False, 'muted': True, 'speaking': False}
+                    touched_scopes.add(c.chat_scope)
+        if not clean['screen_share_enabled']:
+            for c in tuple(self.clients):
+                if c.chat_scope:
+                    had_state = bool(c.watch_viewers or c.pending_watch_invites or c.pending_watch_requests or c.chat_state.get('sharing'))
+                    self._revoke_watch_viewers(c, c.chat_scope)
+                    c.pending_watch_requests.clear()
+                    c.pending_watch_invites.clear()
+                    c.current_shared_task_id = None
+                    c.chat_state = {**c.chat_state, 'sharing': False}
+                    if had_state:
+                        touched_scopes.add(c.chat_scope)
+        for scope in touched_scopes:
+            self.broadcast_chat_roster(*scope)
+
+    def apply_chat_settings(self, settings: dict):
+        try:
+            self.loop = asyncio.get_running_loop()
+            self._apply_chat_settings_on_loop(settings)
+        except RuntimeError:
+            loop = self.loop
+            if loop is not None and not loop.is_closed():
+                loop.call_soon_threadsafe(self._apply_chat_settings_on_loop, settings)
 
     def can_view_shared_task(self, template_id: str, question_id: str, viewer_user_id: str, task_id: str, owner_user_id: str | None) -> bool:
         scope = (template_id, question_id)
@@ -406,8 +478,7 @@ class Hub:
         for c in tuple(self.clients):
             if c.chat_scope and predicate(c):
                 old_scope = c.chat_scope
-                self._revoke_watch_viewers(c, old_scope)
-                self._prune_viewer_from_sharers(c.client_id)
+                self._clear_client_watch_state(c, old_scope)
                 c.chat_scope = None
                 c.current_shared_task_id = None
                 c.chat_state = {**c.chat_state, 'sharing': False, 'voice_joined': False, 'muted': True, 'speaking': False}
@@ -440,6 +511,10 @@ class Hub:
                 loop.call_soon_threadsafe(_run)
 
     def _relay_rtc_on_loop(self, template_id: str, question_id: str, sender_user_id: str, sender_client_id: str, target_client_id: str, signal: dict) -> bool:
+        from .review_chat import get_chat_setting
+        setting = get_chat_setting()
+        if not setting['enabled'] or (not setting['voice_enabled'] and not setting['screen_share_enabled']):
+            return False
         scope = (template_id, question_id)
         sender = self.find_chat_peer(scope, sender_client_id)
         if sender is None or sender.person['id'] != sender_user_id:
@@ -468,6 +543,10 @@ class Hub:
             return False
 
     def _relay_voice_on_loop(self, template_id: str, question_id: str, sender_user_id: str, sender_client_id: str, target_client_ids: list[str] | None, mime: str, data: str, seq: int | None = None) -> int:
+        from .review_chat import get_chat_setting
+        setting = get_chat_setting()
+        if not setting['enabled'] or not setting['voice_enabled'] or setting['force_webrtc']:
+            return 0
         scope = (template_id, question_id)
         sender = self.find_chat_peer(scope, sender_client_id)
         if sender is None or sender.person['id'] != sender_user_id:
@@ -517,7 +596,7 @@ class Hub:
                     'user_name': c.person.get('name') or '阅卷教师',
                     'status': st.get('status', 'marking'),
                     'completed_count': int(st.get('completed_count') or 0),
-                    'sharing': bool(st.get('sharing', False)),
+                    'sharing': bool(c.watch_viewers),
                     'voice_joined': bool(st.get('voice_joined', False)),
                     'muted': bool(st.get('muted', True)),
                     'speaking': bool(st.get('speaking', False)),
@@ -675,13 +754,13 @@ class Hub:
                 if person['name']!=client.person['name']:roots.add('auth')
                 for kind,body in events:roots.update(topics(person,scope,client.scope,kind,body))
                 if chat_recheck_needed and client.chat_scope:
-                    from .review_chat import has_chat_question_permission, is_chat_enabled
+                    from .review_chat import get_chat_setting, has_chat_question_permission, is_any_module_enabled
                     from .db import get as db_get
                     c_tid, c_qid = client.chat_scope
                     tpl = db_get(db, c_tid, 'templates')
                     grp = db_get(db, tpl.get('group_id'), 'groups') if tpl else None
                     still_ok = bool(
-                        is_chat_enabled(db)
+                        is_any_module_enabled(get_chat_setting(db))
                         and tpl and grp and not grp.get('frozen')
                         and has_chat_question_permission(db, person, tpl, c_qid)
                     )
@@ -706,20 +785,23 @@ class Hub:
                 if person is None:
                     old_review_scope = client.review_scope
                     old_chat_scope = client.chat_scope
+                    touched = set()
                     if old_chat_scope:
-                        self._revoke_watch_viewers(client, old_chat_scope)
-                        self._prune_viewer_from_sharers(client.client_id)
+                        touched = self._clear_client_watch_state(client, old_chat_scope)
+                        touched.add(old_chat_scope)
                     client.review_scope = None
                     client.chat_scope = None
                     client.current_shared_task_id = None
                     client.watch_viewers.clear()
+                    client.pending_watch_requests.clear()
+                    client.pending_watch_invites.clear()
                     closing={'type':'closing','code':4401}
                     if roots:closing.update(ended_reason=roots[0],ended_detail=roots[1])
                     client.offer(closing);self.clients.discard(client)
                     if old_review_scope:
                         self.schedule_review_progress(*old_review_scope, delay=0.02)
-                    if old_chat_scope:
-                        self.broadcast_chat_roster(*old_chat_scope)
+                    for scope in touched:
+                        self.broadcast_chat_roster(*scope)
                 else:
                     client.person=person;client.scope=scope
                     if roots:client.offer({'type':'invalidate','roots':sorted(roots)})
@@ -829,50 +911,57 @@ async def events(socket:WebSocket):
                     if not allowed:
                         client.offer({'type': 'chat_denied', 'template_id': tid, 'question_id': qid})
                         continue
+                    from .review_chat import get_chat_setting, public_setting_payload
+                    settings = public_setting_payload(await asyncio.to_thread(get_chat_setting))
                     old_chat = client.chat_scope
-                    if old_chat:
-                        hub._revoke_watch_viewers(client, old_chat)
-                        if old_chat != (tid, qid):
-                            hub._prune_viewer_from_sharers(client.client_id)
-                    client.watch_viewers.clear()
+                    touched_old = hub._clear_client_watch_state(client, old_chat) if old_chat else set()
                     client.chat_scope = (tid, qid)
-                    is_sharing = bool(msg.get('sharing', False))
-                    cur_tid = msg.get('current_task_id')
-                    client.current_shared_task_id = cur_tid if is_sharing and isinstance(cur_tid, str) and 1 <= len(cur_tid) <= 128 else None
+                    client.current_shared_task_id = None
                     completed_count = _safe_nonneg_int(msg.get('completed_count'), 0)
                     if completed_count is None:
                         completed_count = 0
+                    want_voice = bool(msg.get('voice_joined', False))
+                    voice_joined = want_voice and settings['voice_enabled']
+                    if want_voice and not settings['voice_enabled']:
+                        client.offer({'type': 'chat_voice_denied', 'reason': '实时语音已关闭'})
                     client.chat_state = {
                         'status': str(msg.get('status') or 'marking')[:20],
                         'completed_count': completed_count,
-                        'sharing': is_sharing,
-                        'voice_joined': bool(msg.get('voice_joined', False)),
-                        'muted': bool(msg.get('muted', True)),
+                        'sharing': False,
+                        'voice_joined': voice_joined,
+                        'muted': bool(msg.get('muted', True)) if voice_joined else True,
                         'speaking': False,
                     }
                     if old_chat and old_chat != client.chat_scope:
-                        hub.broadcast_chat_roster(*old_chat)
+                        touched_old.add(old_chat)
+                    for scope in touched_old:
+                        if scope != client.chat_scope:
+                            hub.broadcast_chat_roster(*scope)
                     client.offer({
                         'type': 'chat_joined',
                         'client_id': client.client_id,
                         'template_id': tid,
                         'question_id': qid,
+                        'settings': settings,
                         'members': hub.chat_room_members(tid, qid),
                     })
                     hub.broadcast_chat_roster(tid, qid)
                     continue
                 if mtype == 'chat_leave':
                     old_chat = client.chat_scope
-                    hub._revoke_watch_viewers(client, old_chat)
-                    hub._prune_viewer_from_sharers(client.client_id)
+                    touched = hub._clear_client_watch_state(client, old_chat)
                     client.chat_scope = None
                     client.current_shared_task_id = None
                     if old_chat:
-                        hub.broadcast_chat_roster(*old_chat)
+                        touched.add(old_chat)
+                    for scope in touched:
+                        hub.broadcast_chat_roster(*scope)
                     continue
                 if mtype == 'chat_presence':
                     if not client.chat_scope:
                         continue
+                    from .review_chat import get_chat_setting
+                    settings = await asyncio.to_thread(get_chat_setting)
                     st = dict(client.chat_state)
                     if 'status' in msg and isinstance(msg['status'], str):
                         st['status'] = msg['status'][:20]
@@ -880,13 +969,22 @@ async def events(socket:WebSocket):
                         parsed_count = _safe_nonneg_int(msg['completed_count'])
                         if parsed_count is not None:
                             st['completed_count'] = parsed_count
-                    for flag in ('sharing', 'voice_joined', 'muted', 'speaking'):
+                    for flag in ('voice_joined', 'muted', 'speaking'):
                         if flag in msg:
                             st[flag] = bool(msg[flag])
+                    if st.get('voice_joined') and (not settings['enabled'] or not settings['voice_enabled']):
+                        st['voice_joined'] = False
+                        st['muted'] = True
+                        st['speaking'] = False
+                        client.offer({'type': 'chat_voice_denied', 'reason': '实时语音已关闭'})
+                    elif not settings['enabled'] or not settings['voice_enabled']:
+                        st['voice_joined'] = False
+                        st['muted'] = True
+                        st['speaking'] = False
                     if msg.get('revoke_viewers'):
                         hub._revoke_watch_viewers(client, client.chat_scope)
-                    is_streaming = bool(st.get('sharing') or client.watch_viewers)
-                    if not is_streaming:
+                    st['sharing'] = bool(client.watch_viewers)
+                    if not client.watch_viewers:
                         client.current_shared_task_id = None
                     elif 'current_task_id' in msg:
                         cur_tid = msg.get('current_task_id')
@@ -897,10 +995,16 @@ async def events(socket:WebSocket):
                 if mtype == 'chat_watch_request':
                     if not client.chat_scope:
                         continue
+                    from .review_chat import get_chat_setting
+                    settings = await asyncio.to_thread(get_chat_setting)
+                    if not settings['enabled'] or not settings['screen_share_enabled']:
+                        client.offer({'type': 'chat_screen_state_failed', 'code': 'screen_share_disabled', 'reason': '阅卷共享已关闭'})
+                        continue
                     target_id = msg.get('target_client_id')
                     if isinstance(target_id, str):
                         peer = hub.find_chat_peer(client.chat_scope, target_id)
-                        if peer is not None:
+                        if peer is not None and peer is not client:
+                            peer.pending_watch_requests.add(client.client_id)
                             peer.offer({
                                 'type': 'chat_watch_request',
                                 'from_client_id': client.client_id,
@@ -915,15 +1019,28 @@ async def events(socket:WebSocket):
                     accepted = bool(msg.get('accepted', False))
                     if isinstance(target_id, str):
                         peer = hub.find_chat_peer(client.chat_scope, target_id)
+                        was_requested = peer is not None and peer.client_id in client.pending_watch_requests
                         if peer is not None:
+                            client.pending_watch_requests.discard(peer.client_id)
+                        if peer is not None and peer is not client:
                             if accepted:
+                                from .review_chat import get_chat_setting
+                                settings = await asyncio.to_thread(get_chat_setting)
+                                if not settings['enabled'] or not settings['screen_share_enabled']:
+                                    client.offer({'type': 'chat_screen_state_failed', 'code': 'screen_share_disabled', 'reason': '阅卷共享已关闭'})
+                                    continue
+                                if not was_requested:
+                                    continue
                                 client.watch_viewers.add(peer.client_id)
+                                client.chat_state = {**client.chat_state, 'sharing': True}
                                 cur_tid = msg.get('current_task_id')
                                 if isinstance(cur_tid, str) and 1 <= len(cur_tid) <= 128:
                                     client.current_shared_task_id = cur_tid
                             else:
                                 client.watch_viewers.discard(peer.client_id)
-                                if not client.chat_state.get('sharing') and not client.watch_viewers:
+                                has_viewers = bool(client.watch_viewers)
+                                client.chat_state = {**client.chat_state, 'sharing': has_viewers}
+                                if not has_viewers:
                                     client.current_shared_task_id = None
                             peer.offer({
                                 'type': 'chat_watch_response',
@@ -932,9 +1049,148 @@ async def events(socket:WebSocket):
                                 'from_user_name': client.person.get('name') or '阅卷教师',
                                 'accepted': accepted,
                             })
+                            hub.broadcast_chat_roster(*client.chat_scope)
+                    continue
+                if mtype == 'chat_watch_invite':
+                    if not client.chat_scope:
+                        continue
+                    from .review_chat import get_chat_setting
+                    settings = await asyncio.to_thread(get_chat_setting)
+                    if not settings['enabled'] or not settings['screen_share_enabled']:
+                        client.offer({'type': 'chat_screen_state_failed', 'code': 'screen_share_disabled', 'reason': '阅卷共享已关闭'})
+                        continue
+                    target_id = msg.get('target_client_id')
+                    if isinstance(target_id, str):
+                        peer = hub.find_chat_peer(client.chat_scope, target_id)
+                        if peer is not None and peer is not client:
+                            client.pending_watch_invites.add(peer.client_id)
+                            cur_tid = msg.get('current_task_id')
+                            if isinstance(cur_tid, str) and 1 <= len(cur_tid) <= 128:
+                                client.current_shared_task_id = cur_tid
+                            peer.offer({
+                                'type': 'chat_watch_invite',
+                                'from_client_id': client.client_id,
+                                'from_user_id': client.person['id'],
+                                'from_user_name': client.person.get('name') or '阅卷教师',
+                            })
+                    continue
+                if mtype == 'chat_watch_invite_response':
+                    if not client.chat_scope:
+                        continue
+                    target_id = msg.get('target_client_id')
+                    accepted = bool(msg.get('accepted', False))
+                    if isinstance(target_id, str):
+                        peer = hub.find_chat_peer(client.chat_scope, target_id)
+                        was_invited = peer is not None and client.client_id in peer.pending_watch_invites
+                        if peer is not None:
+                            peer.pending_watch_invites.discard(client.client_id)
+                        if peer is not None and peer is not client:
+                            if accepted:
+                                from .review_chat import get_chat_setting
+                                settings = await asyncio.to_thread(get_chat_setting)
+                                if not settings['enabled'] or not settings['screen_share_enabled']:
+                                    client.offer({'type': 'chat_screen_state_failed', 'code': 'screen_share_disabled', 'reason': '阅卷共享已关闭'})
+                                    continue
+                                if not was_invited:
+                                    continue
+                                peer.watch_viewers.add(client.client_id)
+                                peer.chat_state = {**peer.chat_state, 'sharing': True}
+                                peer.offer({
+                                    'type': 'chat_watch_invite_response',
+                                    'from_client_id': client.client_id,
+                                    'from_user_id': client.person['id'],
+                                    'from_user_name': client.person.get('name') or '阅卷教师',
+                                    'accepted': True,
+                                })
+                                client.offer({
+                                    'type': 'chat_watch_response',
+                                    'from_client_id': peer.client_id,
+                                    'from_user_id': peer.person['id'],
+                                    'from_user_name': peer.person.get('name') or '阅卷教师',
+                                    'accepted': True,
+                                    'from_invite': True,
+                                })
+                            else:
+                                peer.watch_viewers.discard(client.client_id)
+                                has_viewers = bool(peer.watch_viewers)
+                                peer.chat_state = {**peer.chat_state, 'sharing': has_viewers}
+                                if not has_viewers:
+                                    peer.current_shared_task_id = None
+                                peer.offer({
+                                    'type': 'chat_watch_invite_response',
+                                    'from_client_id': client.client_id,
+                                    'from_user_id': client.person['id'],
+                                    'from_user_name': client.person.get('name') or '阅卷教师',
+                                    'accepted': False,
+                                })
+                            hub.broadcast_chat_roster(*client.chat_scope)
+                    continue
+                if mtype == 'chat_watch_revoke':
+                    if not client.chat_scope:
+                        continue
+                    target_id = msg.get('target_client_id')
+                    if isinstance(target_id, str):
+                        client.pending_watch_invites.discard(target_id)
+                        removed = target_id in client.watch_viewers
+                        client.watch_viewers.discard(target_id)
+                        has_viewers = bool(client.watch_viewers)
+                        client.chat_state = {**client.chat_state, 'sharing': has_viewers}
+                        if not has_viewers:
+                            client.current_shared_task_id = None
+                        if removed:
+                            peer = hub.find_chat_peer(client.chat_scope, target_id)
+                            if peer is not None:
+                                peer.offer({
+                                    'type': 'chat_watch_revoked',
+                                    'from_client_id': client.client_id,
+                                    'from_user_id': client.person['id'],
+                                    'from_user_name': client.person.get('name') or '阅卷教师',
+                                })
+                            hub.broadcast_chat_roster(*client.chat_scope)
+                    else:
+                        hub._revoke_watch_viewers(client, client.chat_scope)
+                        hub.broadcast_chat_roster(*client.chat_scope)
+                    continue
+                if mtype == 'chat_watch_stop':
+                    if not client.chat_scope:
+                        continue
+                    target_id = msg.get('target_client_id')
+                    if isinstance(target_id, str):
+                        peer = hub.find_chat_peer(client.chat_scope, target_id)
+                        if peer is not None:
+                            removed = client.client_id in peer.watch_viewers
+                            peer.watch_viewers.discard(client.client_id)
+                            peer.pending_watch_invites.discard(client.client_id)
+                            has_viewers = bool(peer.watch_viewers)
+                            peer.chat_state = {**peer.chat_state, 'sharing': has_viewers}
+                            if not has_viewers:
+                                peer.current_shared_task_id = None
+                            if removed:
+                                peer.offer({
+                                    'type': 'chat_watch_revoked',
+                                    'from_client_id': client.client_id,
+                                    'from_user_id': client.person['id'],
+                                    'from_user_name': client.person.get('name') or '阅卷教师',
+                                    'reason': 'viewer_stopped',
+                                })
+                                hub.broadcast_chat_roster(*client.chat_scope)
+                    else:
+                        touched = hub._prune_viewer_from_sharers(client.client_id, client.chat_scope)
+                        for scope in touched:
+                            hub.broadcast_chat_roster(*scope)
                     continue
                 if mtype == 'chat_screen_state':
-                    if not client.chat_scope or (not client.chat_state.get('sharing') and not client.watch_viewers):
+                    if not client.chat_scope:
+                        continue
+                    from .review_chat import get_chat_setting
+                    settings = await asyncio.to_thread(get_chat_setting)
+                    if not settings['enabled'] or not settings['screen_share_enabled']:
+                        client.offer({'type': 'chat_screen_state_failed', 'code': 'screen_share_disabled', 'reason': '阅卷共享已关闭'})
+                        continue
+                    if settings['force_webrtc']:
+                        client.offer({'type': 'chat_screen_state_failed', 'code': 'force_webrtc', 'reason': '已启用强制 WebRTC，禁止通过 WebSocket 转发同屏状态'})
+                        continue
+                    if not client.watch_viewers:
                         continue
                     state_payload = msg.get('state')
                     if not isinstance(state_payload, dict):
@@ -974,8 +1230,9 @@ async def events(socket:WebSocket):
             if old_scope:
                 socket.app.state.event_hub.schedule_review_progress(*old_scope, delay=0.02)
             if old_chat:
-                socket.app.state.event_hub._revoke_watch_viewers(client, old_chat)
-                socket.app.state.event_hub._prune_viewer_from_sharers(client.client_id)
-                socket.app.state.event_hub.broadcast_chat_roster(*old_chat)
+                touched = socket.app.state.event_hub._clear_client_watch_state(client, old_chat)
+                touched.add(old_chat)
+                for scope in touched:
+                    socket.app.state.event_hub.broadcast_chat_roster(*scope)
         for task in workers:task.cancel()
         if workers:await asyncio.gather(*workers,return_exceptions=True)

@@ -12,22 +12,34 @@ export type TeacherTemplateRow = Row & {
 	project_archived?: boolean;
 	target_project_id?: string | null;
 	target_project_name?: string;
+	target_group_id?: string | null;
+	target_group_name?: string;
+	target_subject_name?: string;
+	target_grade_name?: string;
+	assigned_by?: string | null;
+	assigned_by_name?: string;
 	description?: string;
 	status: 'draft' | 'submitted' | 'approved' | 'rejected' | 'reviewing' | 'superseded';
 	share_token: string;
 	internal_link: string;
 	review_note?: string;
+	reviewed_by_name?: string;
 	submitted_at?: number | null;
 	created_at: number;
 	updated_at: number;
 	adopted?: boolean;
 	adopted_template_id?: string | null;
 	adopted_group_id?: string | null;
+	adopted_group_name?: string;
 	adopted_project_id?: string | null;
 	adopted_project_name?: string;
 	adopted_subject_id?: string | null;
 	adopted_grade_id?: string | null;
 	adopted_grade_name?: string;
+	published_revision?: number | null;
+	published_at?: number | null;
+	published_by?: string | null;
+	published_by_name?: string;
 	exam_project_id?: string | null;
 	exam_project_name?: string;
 	copied_from_id?: string;
@@ -44,12 +56,61 @@ export type TeacherTemplateRow = Row & {
 	can_edit_meta?: boolean;
 	can_approve?: boolean;
 	can_adopt: boolean;
+	can_self_publish?: boolean;
 	can_delete: boolean;
 	can_revise: boolean;
 	source_id?: string;
 	superseded_by?: string;
 	creation_mode?: 'native' | 'compatible' | 'paper';
 	definition: Template;
+};
+
+export type TemplateOptionProject = {
+	id: string;
+	name: string;
+	exam_status?: string;
+	exam_status_mode?: string;
+	status?: string;
+};
+
+export type TemplateOptionSubject = {
+	id: string;
+	project_id: string;
+	name: string;
+	subject_tag_id?: string;
+	grade_ids?: string[];
+};
+
+export type TemplateOptionGroup = {
+	id: string;
+	project_id: string;
+	subject_id: string;
+	grade_id?: string | null;
+	name: string;
+	is_default?: boolean;
+	frozen?: boolean;
+	has_scans?: boolean;
+	has_published_template?: boolean;
+	published_template_id?: string | null;
+	published_revision?: number | null;
+	can_replace?: boolean;
+	replace_block_reason?: string;
+};
+
+export type TemplateOptionTag = {
+	id: string;
+	name: string;
+	color?: string;
+};
+
+export type TemplateOptionsData = {
+	projects: TemplateOptionProject[];
+	exam_subjects?: TemplateOptionSubject[];
+	groups?: TemplateOptionGroup[];
+	grades: TemplateOptionTag[];
+	subjects: TemplateOptionTag[];
+	custom_tags?: string[];
+	tag_colors: Record<string, string>;
 };
 
 export const statusMeta: Record<string, {label: string; color: string}> = {

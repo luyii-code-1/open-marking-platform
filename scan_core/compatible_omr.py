@@ -5,7 +5,7 @@ import math
 
 import cv2
 import numpy as np
-from . import statistics_sheet
+from . import omr_v4, statistics_sheet
 from .template_errors import TemplateValidationError
 
 CAPABILITY = 'external-sheet-1'
@@ -80,28 +80,41 @@ def validate(template):
     external = profile(template)
     if not isinstance(external, dict) or external.get('version') != 1 or external.get('mode') not in ('blank', 'completed'):
         raise TemplateValidationError('兼容题卡配置无效')
+    for raw_mode in (template.get('fiducial_mode'), external.get('fiducial_mode'), external.get('positioning_mode')):
+        if raw_mode is not None and raw_mode not in omr_v4.FIDUCIAL_MODES:
+            raise TemplateValidationError('定位方式无效')
+    fid_mode = omr_v4.resolve_fiducial_mode(template)
+    for raw_markers in (template.get('positioning_markers'), external.get('positioning_markers')):
+        if raw_markers is not None and omr_v4.normalize_positioning_markers(raw_markers, width, height) is None:
+            raise TemplateValidationError('5 点定位元数据无效，须包含 TL/TR/BR/BL/OR 五个纸面内坐标')
     pages = external.get('pages')
     if not isinstance(pages, dict) or set(pages) != {str(i) for i in range(1, template['sides'] + 1)}:
         raise TemplateValidationError('请为每个纸面完成兼容标定')
     for page, definition in pages.items():
         if not isinstance(definition, dict):
             raise TemplateValidationError('纸面配置无效')
-        anchors = definition.get('anchors')
-        if not isinstance(anchors, list) or not 4 <= len(anchors) <= 8:
-            raise TemplateValidationError('每面需确认至少四个固定印刷参照')
-        centers, distinctive_count = [], 0
-        for anchor in anchors:
-            if not valid_box(anchor, width, height, 3) or max(anchor['width'], anchor['height']) > 36:
-                raise TemplateValidationError('定位参照的边长应为 3 至 36 毫米')
-            pattern = patch_data(anchor)
-            if not .025 < pattern.mean() < .92:
-                raise TemplateValidationError('定位参照需包含清晰的固定印刷图案')
-            distinctive_count += distinctive(pattern)
-            centers.append((anchor['x'] + anchor['width'] / 2, anchor['y'] + anchor['height'] / 2))
-        if cv2.contourArea(cv2.convexHull(np.float32(centers))) < width * height * .13:
-            raise TemplateValidationError('请将定位参照分布在纸面的四周')
-        if not distinctive_count:
-            raise TemplateValidationError('请增加一处能辨别当前版式和方向的固定印刷参照')
+        if definition.get('positioning_markers') is not None and omr_v4.normalize_positioning_markers(definition.get('positioning_markers'), width, height) is None:
+            raise TemplateValidationError('纸面 5 点定位元数据无效，须包含 TL/TR/BR/BL/OR 五个纸面内坐标')
+        anchors = definition.get('anchors', [])
+        if fid_mode == 'anchors' or (isinstance(anchors, list) and len(anchors) > 0):
+            if fid_mode == 'anchors' and (not isinstance(anchors, list) or not 4 <= len(anchors) <= 8):
+                raise TemplateValidationError('每面需确认至少四个固定印刷参照')
+            if not isinstance(anchors, list) or len(anchors) > 8:
+                raise TemplateValidationError('定位参照最多 8 个')
+            centers, distinctive_count = [], 0
+            for anchor in anchors:
+                if not valid_box(anchor, width, height, 3) or max(anchor['width'], anchor['height']) > 36:
+                    raise TemplateValidationError('定位参照的边长应为 3 至 36 毫米')
+                pattern = patch_data(anchor)
+                if not .025 < pattern.mean() < .92:
+                    raise TemplateValidationError('定位参照需包含清晰的固定印刷图案')
+                distinctive_count += distinctive(pattern)
+                centers.append((anchor['x'] + anchor['width'] / 2, anchor['y'] + anchor['height'] / 2))
+            if fid_mode == 'anchors':
+                if cv2.contourArea(cv2.convexHull(np.float32(centers))) < width * height * .13:
+                    raise TemplateValidationError('请将定位参照分布在纸面的四周')
+                if not distinctive_count:
+                    raise TemplateValidationError('请增加一处能辨别当前版式和方向的固定印刷参照')
         if page == '1' and statistics_sheet.uses_candidate_number(template):
             reference = definition.get('candidate', [])
             length = template.get('candidate_length')
@@ -573,15 +586,18 @@ def warp_match(page, matrix, width, height):
     return cv2.warpAffine(page, matrix, (width, height), flags=cv2.INTER_CUBIC, borderValue=255)
 
 
-def registration(page, anchors):
+def registration_with_osd(page, anchors):
     ih, iw = page.shape
     ink = cv2.GaussianBlur(np.clip((245.0 - page.astype(np.float32)) / 245.0, 0.0, 1.0), (3, 3), 0.7)
     dark = cv2.GaussianBlur(np.float32(page < 170), (3, 3), 0.7)
-    source, target, scores, signatures = [], [], [], []
+    source, target, scores, signatures, raw_indices = [], [], [], [], []
+    all_anchor_osd = []
     margin = 88
-    for anchor in anchors:
+    for idx, anchor in enumerate(anchors):
         x, y, r, b = bounds(anchor)
         pw, ph = r - x, b - y
+        tx_mm = round((x + pw / 2.0) / SCALE, 2)
+        ty_mm = round((y + ph / 2.0) / SCALE, 2)
         left, top = max(0, x - margin), max(0, y - margin)
         right, bottom = min(iw, r + margin), min(ih, b + margin)
         roi_ink = ink[top:bottom, left:right]
@@ -608,11 +624,32 @@ def registration(page, anchors):
             if scale == 1.0 and best is not None and best[0] >= 0.72:
                 break
         if best is None or best[0] < .50:
+            all_anchor_osd.append({
+                'index': idx,
+                'x_mm': tx_mm,
+                'y_mm': ty_mm,
+                'matched_x_mm': None,
+                'matched_y_mm': None,
+                'score': round(float(best[0]), 3) if best is not None else 0.0,
+                'inlier': False,
+                'status': 'recovered',
+            })
             continue
         source.append((best[1], best[2]))
         target.append((x + pw / 2.0, y + ph / 2.0))
         scores.append(best[0])
         signatures.append(distinctive(bits))
+        raw_indices.append(idx)
+        all_anchor_osd.append({
+            'index': idx,
+            'x_mm': tx_mm,
+            'y_mm': ty_mm,
+            'matched_x_mm': round(float(best[1]) / SCALE, 2),
+            'matched_y_mm': round(float(best[2]) / SCALE, 2),
+            'score': round(float(best[0]), 3),
+            'inlier': False,
+            'status': 'recovered',
+        })
     if len(source) < 4:
         return None
     src_pts = np.float32(source)
@@ -642,6 +679,11 @@ def registration(page, anchors):
         linear = H[:2, :2] / max(float(H[2, 2]), 1e-6)
         return np.max(np.abs(linear - np.eye(2))) <= .18
 
+    def _mark_inliers(mask):
+        for orig_idx, good in zip(raw_indices, mask):
+            all_anchor_osd[orig_idx]['inlier'] = bool(good)
+            all_anchor_osd[orig_idx]['status'] = 'detected' if good else 'recovered'
+
     # Try perspective homography first so keystone/trapezoid camera or scanner warps align cleanly.
     homography, h_inliers = cv2.findHomography(src_pts, dst_pts, cv2.RANSAC, 7.0)
     if homography is not None and h_inliers is not None:
@@ -649,7 +691,8 @@ def registration(page, anchors):
         if int(h_mask.sum()) >= 4 and _valid_distinctive(h_mask) and _valid_homography(homography):
             if cv2.contourArea(cv2.convexHull(src_pts[h_mask])) >= iw * ih * .10:
                 score = sum(v for v, good in zip(scores, h_mask) if good) / len(anchors)
-                return score, homography
+                _mark_inliers(h_mask)
+                return score, homography, all_anchor_osd
 
     matrix, inliers = cv2.estimateAffine2D(src_pts, dst_pts, ransacReprojThreshold=7)
     if matrix is None or inliers is None or int(inliers.sum()) < 4:
@@ -661,15 +704,46 @@ def registration(page, anchors):
     if not .78 < np.linalg.det(linear) < 1.25 or np.max(np.abs(linear - np.eye(2))) > .16:
         return None
     score = sum(v for v, good in zip(scores, a_mask) if good) / len(anchors)
-    return score, matrix
+    _mark_inliers(a_mask)
+    return score, matrix, all_anchor_osd
 
 
-def normalize(image, template, side, corners=None):
+def registration(page, anchors):
+    result = registration_with_osd(page, anchors)
+    if result is None:
+        return None
+    return result[0], result[1]
+
+
+def _matrix_skew_deg(matrix):
+    try:
+        angle = math.degrees(math.atan2(float(matrix[1, 0]), float(matrix[0, 0])))
+        return round(-angle, 2)
+    except Exception:
+        return 0.0
+
+
+def normalize_with_osd(image, template, side, corners=None):
     from .omr import dimensions
 
     width, height = (d * SCALE for d in dimensions(template))
     if corners is not None:
-        return grayscale(warp(image, [[p['x'], p['y']] for p in corners], width, height))
+        warped = grayscale(warp(image, [[p['x'], p['y']] for p in corners], width, height))
+        osd = {
+            'version': int(template.get('layout_version', 4) or 4),
+            'positioning_mode': 'anchors',
+            'paper': template.get('paper', 'A4'),
+            'sides': int(template.get('sides', 1) or 1),
+            'expected_side': side,
+            'detected_side': side,
+            'detected_page': 1 if side == 'front' else 2,
+            'rotated_180': False,
+            'skew_deg': 0.0,
+            'fiducials_detected': 4,
+            'fiducials_total': 4,
+            'anchors_osd': [],
+        }
+        return warped, osd
     first = 0 if (image.shape[1] > image.shape[0]) == (width > height) else 1
     matches = []
     for turn in (first, first + 2):
@@ -679,16 +753,49 @@ def normalize(image, template, side, corners=None):
         except ValueError:
             continue
         for face in ('front', 'back')[:template['sides']]:
-            match = registration(page, page_profile(template, face)['anchors'])
+            match = registration_with_osd(page, page_profile(template, face)['anchors'])
             if match:
-                matches.append((match[0], face, page, match[1]))
+                matches.append((match[0], face, page, match[1], match[2], turn != first))
     matches.sort(key=lambda item: item[0], reverse=True)
     if not matches or matches[0][0] < .50 or (len(matches) > 1 and matches[0][0] - matches[1][0] < .05):
         raise ValueError('无法可靠匹配题卡版式或方向，请核对扫描件')
-    _, face, page, matrix = matches[0]
+    _, face, page, matrix, anchors_osd, rotated_180 = matches[0]
     if face != side:
         raise ValueError('扫描面与当前题卡正反面不符，请核对配页顺序')
-    return warp_match(page, matrix, width, height)
+    fids_osd = []
+    for a in anchors_osd:
+        err = None
+        if a['matched_x_mm'] is not None and a['matched_y_mm'] is not None:
+            err = round(math.hypot(a['matched_x_mm'] - a['x_mm'], a['matched_y_mm'] - a['y_mm']), 2)
+        fids_osd.append({
+            'id': f"A{a['index'] + 1}",
+            'x_mm': a['x_mm'],
+            'y_mm': a['y_mm'],
+            'role': 'anchor',
+            'status': a['status'],
+            'error_mm': err,
+        })
+    osd = {
+        'version': int(template.get('layout_version', 4) or 4),
+        'positioning_mode': 'anchors',
+        'paper': template.get('paper', 'A4'),
+        'sides': int(template.get('sides', 1) or 1),
+        'expected_side': side,
+        'detected_side': face,
+        'detected_page': 1 if face == 'front' else 2,
+        'rotated_180': rotated_180,
+        'skew_deg': _matrix_skew_deg(matrix),
+        'fiducials_detected': sum(1 for a in anchors_osd if a['status'] == 'detected'),
+        'fiducials_total': len(anchors_osd),
+        'fiducials': fids_osd,
+        'anchors_osd': anchors_osd,
+    }
+    return warp_match(page, matrix, width, height), osd
+
+
+def normalize(image, template, side, corners=None):
+    normalized, _osd = normalize_with_osd(image, template, side, corners=corners)
+    return normalized
 
 
 def _mark_sample(image, box):
@@ -747,25 +854,35 @@ def _weak_bitonal_choices(samples, effective, selected, single):
     return recovered, weak
 
 
-def read(normalized, template, side, *, bitonal=False):
+def read_with_osd(normalized, template, side, *, bitonal=False, base_osd=None):
     page = 1 if side == 'front' else 2
     candidate = None
+    candidate_cols_osd = []
     if page == 1 and statistics_sheet.uses_candidate_number(template):
         digits = []
-        for column in page_profile(template, side)['candidate']:
+        for col_idx, column in enumerate(page_profile(template, side)['candidate']):
             levels = [mark(normalized, cell) for cell in column]
             baseline = min(0.28, float(np.percentile(levels, 50)))
             effective = [max(0.0, level - baseline) for level in levels]
             selected = [str(i) for i, (raw, eff) in enumerate(zip(levels, effective)) if eff >= .38 and raw >= .40]
             uncertain = [i for i, eff in enumerate(effective) if .22 < eff < .38]
-            digits.append(selected[0] if len(selected) == 1 and not uncertain else '?')
+            digit = selected[0] if len(selected) == 1 and not uncertain else '?'
+            digits.append(digit)
+            col_status = 'ok' if len(selected) == 1 and not uncertain else ('blank' if not selected and not uncertain else 'multi')
+            candidate_cols_osd.append({
+                'col': col_idx,
+                'hit': digit if digit != '?' else None,
+                'selected': selected,
+                'status': col_status,
+                'fills': [round(float(lv), 2) for lv in levels],
+            })
         candidate = ''.join(digits)
     objective_questions = [q for q in template['questions'] if q['type'] != 'subjective' and q['regions'][0]['page'] == page]
     samples_by_question = {q['id']: [_mark_sample(normalized, cell) for cell in q['external_options']]
                            for q in objective_questions}
     all_choice_levels = [level for samples in samples_by_question.values() for level, _ in samples]
     choice_baseline = min(0.24, float(np.percentile(all_choice_levels, 30))) if all_choice_levels else 0.0
-    selections, uncertain = {}, []
+    selections, uncertain, objective_osd = {}, [], {}
     for q in objective_questions:
         samples = samples_by_question[q['id']]
         effective = [max(0.0, raw - choice_baseline) for raw, _ in samples]
@@ -775,10 +892,62 @@ def read(normalized, template, side, *, bitonal=False):
             recovered, weak = _weak_bitonal_choices(samples, effective, selected, q['type'] == 'single')
         if any(i not in recovered and (.22 < eff < .38 or i in weak) for i, eff in enumerate(effective)):
             uncertain.append(q['id'])
-        selections[q['id']] = [chr(65 + i) for i in sorted(selected + recovered)]
+        chosen_indices = sorted(selected + recovered)
+        chosen_labels = [chr(65 + i) for i in chosen_indices]
+        selections[q['id']] = chosen_labels
+        if not chosen_labels:
+            q_status = 'blank'
+        elif q['type'] == 'single' and len(chosen_labels) > 1:
+            q_status = 'overmark'
+        elif len(chosen_labels) > 1:
+            q_status = 'multi'
+        else:
+            q_status = 'ok'
+        objective_osd[q['id']] = {
+            'number': q.get('number'),
+            'selected': chosen_labels,
+            'shift_mm': 0.0,
+            'status': q_status,
+            'bubbles': [
+                {
+                    'label': chr(65 + i),
+                    'x_mm': round(float(cell['x'] + cell['width'] / 2.0), 2),
+                    'y_mm': round(float(cell['y'] + cell['height'] / 2.0), 2),
+                    'fill': round(float(samples[i][0]), 3),
+                    'hit': i in chosen_indices,
+                }
+                for i, cell in enumerate(q['external_options'])
+            ],
+        }
     absent_level = absence_level(normalized, template, side)
     if uncertain or .24 < absent_level < .40:
         raise UncertainMarks(normalized, candidate, selections, uncertain, absent_level >= .40, .24 < absent_level < .40)
+    gray_page = normalized if normalized.ndim == 2 else grayscale(normalized)
+    step = max(1, min(gray_page.shape[:2]) // 300)
+    sample = gray_page[::step, ::step]
+    paper_level = float(np.clip(np.percentile(sample, 85), 200.0, 255.0)) if sample.size else 245.0
+    read_osd = {
+        **(base_osd or {}),
+        'positioning_mode': (base_osd or {}).get('positioning_mode', omr_v4.resolve_fiducial_mode(template)),
+        'gray_strip_osd': {'paper_level': round(paper_level, 1), 'calibrated': 160.0},
+        'objective_osd': objective_osd,
+    }
+    if page == 1 and statistics_sheet.uses_candidate_number(template):
+        read_osd['candidate_osd'] = {'value': candidate, 'columns': candidate_cols_osd}
+    if page == 1 and statistics_sheet.uses_absence_mark(template):
+        box = page_profile(template, side).get('absent')
+        if box:
+            read_osd['absent_osd'] = {
+                'marked': bool(absent_level >= .40),
+                'fill': round(float(absent_level), 3),
+                'x_mm': round(float(box['x'] + box['width'] / 2.0), 2),
+                'y_mm': round(float(box['y'] + box['height'] / 2.0), 2),
+            }
+    return candidate, selections, read_osd
+
+
+def read(normalized, template, side, *, bitonal=False):
+    candidate, selections, _osd = read_with_osd(normalized, template, side, bitonal=bitonal)
     return candidate, selections
 
 

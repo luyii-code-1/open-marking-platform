@@ -2,6 +2,7 @@ import {bjtDateTime, bjtTime} from './beijingTime';
 import {useEffect, useState} from 'react';
 import {
 	Card,
+	Checkbox,
 	Col,
 	Empty,
 	Input,
@@ -59,7 +60,7 @@ function useMonitor(path: string | null) {
 	return data;
 }
 
-function ProjectSelect({value, onChange, all = false}: {value?: string; onChange: (id: string) => void; all?: boolean}) {
+function ProjectSelect({value, onChange, all = false, includeArchived = false}: {value?: string; onChange: (id: string) => void; all?: boolean; includeArchived?: boolean}) {
 	const [options, setOptions] = useState<Option[]>([]);
 	const [search, setSearch] = useState('');
 	const [loading, setLoading] = useState(false),
@@ -69,9 +70,12 @@ function ProjectSelect({value, onChange, all = false}: {value?: string; onChange
 		const timer = setTimeout(() => {
 			setLoading(true);
 			setError('');
-			void request<{rows: Row[]}>(`/review-monitor/projects?q=${encodeURIComponent(search)}&selected_id=${encodeURIComponent(value || '')}&page_size=200`).then(data => {
+			void request<{rows: Row[]}>(`/review-monitor/projects?q=${encodeURIComponent(search)}&selected_id=${encodeURIComponent(value || '')}&include_archived=${includeArchived ? 'true' : 'false'}&page_size=200`).then(data => {
 				if (active) {
-					setOptions(old => [...new Map([...old.filter(o => o.value === value), ...data.rows.map(r => ({value: r.id, label: r.name}))].map(o => [o.value, o])).values()]);
+					setOptions(old => [...new Map([
+						...old.filter(o => o.value === value),
+						...data.rows.map(r => ({value: r.id, label: r.exam_status === 'archived' ? `${r.name}（已归档）` : r.name})),
+					].map(o => [o.value, o])).values()]);
 				}
 			}).catch(failure => {
 				if (active) {
@@ -87,7 +91,7 @@ function ProjectSelect({value, onChange, all = false}: {value?: string; onChange
 			active = false;
 			clearTimeout(timer);
 		};
-	}, [search, value]);
+	}, [search, value, includeArchived]);
 	return <Select aria-label='考试项目' status={error ? 'error' : undefined} notFoundContent={error || (loading ? '正在加载考试…' : '暂无匹配的考试')} showSearch filterOption={false} loading={loading} allowClear={all} value={value || undefined}
 		placeholder={all ? '全部考试' : '选择考试项目'} style={{minWidth: 240, maxWidth: '100%'}} options={options}
 		onSearch={setSearch} onChange={id => onChange(id || '')} />;
@@ -127,6 +131,7 @@ function QuestionProgress({groupId}: {groupId: string}) {
 export function ExamReviewProgress({projectId, admin = false, onProject, embedded}: {projectId?: string; admin?: boolean; onProject?: (id: string) => void; embedded?: boolean}) {
 	const [subject, setSubject] = useState(''),
 		[grade, setGrade] = useState(''),
+		[showArchived, setShowArchived] = useState(false),
 		[page, setPage] = useState(1);
 	const [query, setQuery] = useState(''),
 		[expanded, setExpanded] = useState<React.Key[]>([]);
@@ -154,7 +159,7 @@ export function ExamReviewProgress({projectId, admin = false, onProject, embedde
 			window.location.hash = admin ? examPath({projectId}) : markingPath(projectId);
 		}}>返回{admin ? '考试项目' : '阅卷中心'}</Button>
 		<Typography.Title level={3} style={{margin: 0}}>阅卷进度{data.data.project ? ` · ${data.data.project.name}` : ''}</Typography.Title></Space>}
-		<Card><Space wrap>{!embedded && <ProjectSelect value={projectId} onChange={select} />}
+		<Card><Space wrap>{!embedded && <><ProjectSelect value={projectId} includeArchived={showArchived} onChange={select} /><Checkbox checked={showArchived} onChange={e => setShowArchived(e.target.checked)}>显示已归档</Checkbox></>}
 			<Select allowClear aria-label='科目' placeholder='全部科目' value={subject || undefined} options={data.data.subjects || []} style={{minWidth: 130}} onChange={v => {
 				setSubject(v || '');
 				setPage(1);
@@ -218,6 +223,7 @@ export function ExamReviewProgress({projectId, admin = false, onProject, embedde
 
 export function ReviewStatistics() {
 	const [project, setProject] = useState(''),
+		[showArchived, setShowArchived] = useState(false),
 		[days, setDays] = useState(1),
 		[query, setQuery] = useState(''),
 		[page, setPage] = useState(1);
@@ -227,10 +233,18 @@ export function ReviewStatistics() {
 	const data = useMonitor(`/review-monitor/statistics?${params}`),
 		summary = data.data.summary;
 	return <Space direction='vertical' size={16} style={{width: '100%'}}>
-		<Card><Space wrap><ProjectSelect value={project} all onChange={v => {
+		<Card><Space wrap><ProjectSelect value={project} includeArchived={showArchived} all onChange={v => {
 			setProject(v);
 			setPage(1);
 		}} />
+		<Checkbox checked={showArchived} onChange={e => {
+			const next = e.target.checked;
+			setShowArchived(next);
+			if (!next && project) {
+				setProject('');
+				setPage(1);
+			}
+		}}>显示已归档</Checkbox>
 		<Select aria-label='阅卷统计时段' value={days} options={[{value: 1, label: '今日（北京时间）'}, {value: 7, label: '近7天'}, {value: 30, label: '近30天'}, {value: 0, label: '累计'}]} onChange={v => {
 			setDays(v);
 			setPage(1);

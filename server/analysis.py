@@ -18,7 +18,7 @@ from .review import card_result_rows, results_for
 from .room_tags import includes
 from .result_filters import (STATUS_NAMES, ResultFilters, result_filter_query, filter_rows,
                              filter_options, summary_school, unique_answer_rows, has_answer)
-from .subject_sections import project_row_to_section, questions_for_section, section_summary
+from .subject_sections import TECH_SECTION_LABELS, project_row_to_section, questions_for_section, section_summary
 
 router=APIRouter(prefix='/api/v1')
 
@@ -550,7 +550,9 @@ def overview_rows(db,current,project_id=None,group_id=None,detail_id=None,school
     projects={p['id']:p for p in objects(db,'projects')}
     subjects={s['id']:s for s in objects(db,'subjects')}
     grades={g['id']:g for g in objects(db,'grades')}
-    groups=[g for g in objects(db,'groups') if g.get('template_id') and g.get('subject_id') in subjects and projects.get(subjects[g['subject_id']].get('project_id'),{}).get('category')!='statistics']
+    all_groups=objects(db,'groups')
+    project_status_map={p['id']:p for p in project_views(db,list(projects.values()),list(subjects.values()),all_groups)}
+    groups=[g for g in all_groups if g.get('template_id') and g.get('subject_id') in subjects and projects.get(subjects[g['subject_id']].get('project_id'),{}).get('category')!='statistics']
     if project_id:
         require(db,project_id,'projects')
         groups=[g for g in groups if subjects[g['subject_id']]['project_id']==project_id]
@@ -597,7 +599,8 @@ def overview_rows(db,current,project_id=None,group_id=None,detail_id=None,school
             preloaded.append((group,subject,project,maximum,is_pub,rows))
     dup_by_subject={skey for skey,cnt in subject_actual_counts.items() if cnt>1}
     for group,subject,project,maximum,is_pub,raw_rows in preloaded:
-        base={'project_id':project['id'],'project':project['name'],'subject':subject['name'],'subject_id':subject.get('subject_tag_id') or subject['name'],'project_schools':list(project.get('school_tags') or [])}
+        proj_view=project_status_map.get(project['id'],{})
+        base={'project_id':project['id'],'project':project['name'],'subject':subject['name'],'subject_id':subject.get('subject_tag_id') or subject['name'],'project_schools':list(project.get('school_tags') or []),'exam_status':proj_view.get('exam_status','in_progress'),'exam_status_mode':proj_view.get('exam_status_mode','auto')}
         rows=[({**r,'status':'duplicate_subject','total':None,'scored_total':None,'converted_score':None} if ((subject['id'],r['student_id']) in dup_by_subject and (r.get('submission_id') or r.get('status')!='unscanned')) else r) for r in raw_rows]
         if school_tag:
             rows=[r for r in rows if summary_school(r, base['project_schools']) == target_school]
@@ -665,7 +668,7 @@ def overview_rows(db,current,project_id=None,group_id=None,detail_id=None,school
 
 
 @router.get('/analysis/overview')
-def overview(project_id:str|None=None,group_id:str|None=None,school_tag:str|None=None,current=Depends(user)):
+def overview(project_id:str|None=None,group_id:str|None=None,school_tag:str|None=None,include_archived:bool=True,current=Depends(user)):
     uid = 'admin' if current['role'] == 'admin' else current['id']
     cache_key = json.dumps({'project_id': project_id or '', 'group_id': group_id or '', 'school_tag': school_tag or '', 'uid': uid, 'role': current['role']}, sort_keys=True)
 
@@ -674,7 +677,10 @@ def overview(project_id:str|None=None,group_id:str|None=None,school_tag:str|None
             db.execute('BEGIN')
             return {'scopes':overview_rows(db,current,project_id,group_id,school_tag=school_tag)}
 
-    return cached_json('analysis-overview-v1', cache_key, _ANALYSIS_READ_DOMAINS, 180, _compute)
+    data = cached_json('analysis-overview-v2', cache_key, _ANALYSIS_READ_DOMAINS, 180, _compute)
+    if not include_archived and not project_id and not group_id:
+        return {'scopes': [r for r in data['scopes'] if r.get('exam_status') != 'archived']}
+    return data
 
 
 @router.get('/analysis/exams')
@@ -806,15 +812,22 @@ def project_overview(project_id: str, school_tag: str | None = None, grade_id: s
                         }
                 if class_id:
                     rows = class_rows(rows, {class_id})
-                # Keep only the fields needed by the second pass, without per-question scores.
-                cards.append((meta, [{k: r.get(k) for k in (
-                    'student_id', 'status', 'submission_id', 'total', 'scored_total', 'school_tags'
-                )} for r in rows]))
+                # Keep full section projection fields only for split technology cards.
+                if meta['subject_sections']:
+                    keep_keys = (
+                        'student_id', 'status', 'submission_id', 'total', 'scored_total', 'school_tags',
+                        'scores', 'sub_scores', '_score_members', '_section_member_ids', 'unsplittable_pools',
+                    )
+                    cards.append((meta, template, [{k: r.get(k) for k in keep_keys if k in r} for r in rows]))
+                else:
+                    cards.append((meta, None, [{k: r.get(k) for k in (
+                        'student_id', 'status', 'submission_id', 'total', 'scored_total', 'school_tags'
+                    )} for r in rows]))
 
             student_ids = set()
             subjects_summary = []
             schools_summary = []
-            for meta, rows in cards:
+            for meta, card_template, rows in cards:
                 schools = {}
                 for row in rows:
                     student_ids.add(row['student_id'])
@@ -823,8 +836,28 @@ def project_overview(project_id: str, school_tag: str | None = None, grade_id: s
                     if school := summary_school(row, project_schools):
                         schools.setdefault(school, []).append(row)
                 stats = _overview_card(rows, meta['full_score'], include_absent)
+                section_subtotals = []
+                if meta['subject_sections'] and card_template is not None:
+                    for sec in meta['subject_sections']:
+                        sec_qs = questions_for_section(card_template, sec['key'])
+                        sec_rows = [project_row_to_section(r, sec_qs, sec['key']) for r in rows]
+                        sec_vals = [
+                            v
+                            for r in sec_rows
+                            if r['status'] != 'duplicate_subject'
+                            and not r.get('unsplittable_pools')
+                            and (include_absent or r['status'] != 'absent')
+                            and (v := (0 if r['status'] == 'absent' and include_absent else (r.get('total') if r.get('total') is not None else r.get('scored_total')))) is not None
+                        ]
+                        section_subtotals.append({
+                            'key': sec['key'],
+                            'label': sec['label'],
+                            'question_count': sec['question_count'],
+                            'full_score': sec['points'],
+                            **describe(sec_vals, sec['points'], .6, .85),
+                        })
                 subjects_summary.append({
-                    **meta, **stats, 'in_progress': not meta['published'] or stats['pending'] > 0,
+                    **meta, **stats, 'section_subtotals': section_subtotals, 'in_progress': not meta['published'] or stats['pending'] > 0,
                 })
                 for school, subset in sorted(schools.items()):
                     schools_summary.append({
@@ -853,7 +886,7 @@ def project_overview(project_id: str, school_tag: str | None = None, grade_id: s
                 },
             }
 
-    return cached_json('project-overview-v4', cache_key, domains, 300, _compute, min_fresh_seconds=5)
+    return cached_json('project-overview-v5', cache_key, domains, 300, _compute, min_fresh_seconds=5)
 
 
 @router.get('/analysis/overview/export')
@@ -897,7 +930,10 @@ def question_score_table(db, group, students, title, *, section=None):
                     extra.append(lbl)
         from .question_numbers import question_sort_key
         labels = ordered + sorted(extra, key=question_sort_key)
-    headings = ['准考证号', '姓名', '班级', '状态', '总分', '赋分']
+    subject = get(db, group.get('subject_id'), 'subjects') or {}
+    subject_name = str(subject.get('name') or '').strip()
+    total_heading = f"{subject_name}（{TECH_SECTION_LABELS[section]}）" if section and subject_name else (subject_name or '总分')
+    headings = ['准考证号', '姓名', '班级', '状态', total_heading, '赋分']
     for label in labels:
         combined = '～' in label or '、' in label
         headings.append(f'第{label}题' + ('（不可拆分）' if any(label in row.get('unsplittable_pools', []) for row in students) else '（合计）' if combined else ''))

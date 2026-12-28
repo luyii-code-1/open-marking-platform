@@ -53,10 +53,12 @@ export type Region = {
 };
 export type ScoringPoint = {id: string; label: string; max_points: number; step?: number};
 export type ImageBox = {x: number; y: number; width: number; height: number};
+export type FiducialMode = 'v4' | 'simple_5pt' | 'anchors';
+export type PositioningMarker = {id: 'TL' | 'TR' | 'BR' | 'BL' | 'OR'; x_mm: number; y_mm: number; role: 'corner' | 'orientation'; size_mm?: number};
 export type ExternalMode = 'blank' | 'completed';
 export type ExternalAnchor = ImageBox & {pattern: string};
-export type ExternalPage = {anchors: ExternalAnchor[]; candidate?: ImageBox[][]; absent?: ImageBox; redact_regions?: ImageBox[]};
-export type ExternalSheet = {version: 1; mode: ExternalMode; pages: Record<string, ExternalPage>};
+export type ExternalPage = {anchors: ExternalAnchor[]; candidate?: ImageBox[][]; absent?: ImageBox; redact_regions?: ImageBox[]; positioning_markers?: PositioningMarker[]};
+export type ExternalSheet = {version: 1; mode: ExternalMode; pages: Record<string, ExternalPage>; fiducial_mode?: FiducialMode; positioning_mode?: FiducialMode; positioning_markers?: PositioningMarker[]};
 export type PrintNote = Region & {id: string; html: string; overlay?: boolean};
 export type ObjectiveGroup = {id: string; page: number; panel?: number; x: number; y: number; width: number; height: number; order?: 'column' | 'row'; columns?: number; note?: string; locked_regions?: boolean};
 export type SubjectiveGroupItem = {number: QuestionNumber; points: number; label?: string};
@@ -81,7 +83,7 @@ export type TemplateTypography = {
 	subjective_size?: number;
 	subjective_padding_x?: number;
 };
-export type Template = {id: string; group_id: string; name: string; subtitle?: string; font_size?: number; leading?: number; typography?: TemplateTypography; background_assets?: Record<string, string>; background_boxes?: Record<string, ImageBox>; paper: 'A3' | 'A4'; sheet_columns?: number; layout_version?: number; notice_template?: 'standard-v1' | 'none'; notice_layout?: number; print_style?: 'standard-v2'; column_frame?: boolean; uniform_subjective?: boolean; auto_subjective_layout?: boolean; auto_split_across_pages?: boolean; auto_forbidden_regions?: boolean; objective_groups?: ObjectiveGroup[]; print_notes?: PrintNote[]; forbidden_regions?: Region[]; sides: number; candidate_length: number; revision: number; draft_version?: number; scoring_revision?: number; status?: string; questions: Question[]; subject_sections?: SubjectSection[]; external_sheet?: ExternalSheet; external_trials?: Record<string, string>; statistics_sheet?: boolean; statistics_mode?: boolean; statistics_layout?: 1; candidate_enabled?: boolean; answers_deferred?: boolean; subjective_number_migrated?: number};
+export type Template = {id: string; group_id: string; name: string; subtitle?: string; font_size?: number; leading?: number; typography?: TemplateTypography; background_assets?: Record<string, string>; background_boxes?: Record<string, ImageBox>; paper: 'A3' | 'A4'; sheet_columns?: number; layout_version?: number; fiducial_mode?: FiducialMode; positioning_markers?: PositioningMarker[]; notice_template?: 'standard-v1' | 'none'; notice_layout?: number; print_style?: 'standard-v2'; column_frame?: boolean; uniform_subjective?: boolean; auto_subjective_layout?: boolean; auto_split_across_pages?: boolean; auto_forbidden_regions?: boolean; objective_groups?: ObjectiveGroup[]; print_notes?: PrintNote[]; forbidden_regions?: Region[]; sides: number; candidate_length: number; revision: number; draft_version?: number; scoring_revision?: number; status?: string; questions: Question[]; subject_sections?: SubjectSection[]; external_sheet?: ExternalSheet; external_trials?: Record<string, string>; statistics_sheet?: boolean; statistics_mode?: boolean; statistics_layout?: 1; candidate_enabled?: boolean; answers_deferred?: boolean; subjective_number_migrated?: number};
 const session = new SharedSession(localStorage, sessionStorage);
 const noticeListeners = new Set<(message: string) => void>();
 let sessionNotice = (() => {
