@@ -21,7 +21,7 @@ import {useResource, type Row} from './api';
 const fmt = (value: unknown, suffix = '') =>
 	value === null || value === undefined || value === '' ? '—' : `${value}${suffix}`;
 
-type GradeAverages = {grade: string; average: number | null; classes: Row[]};
+type GradeAverages = {grade: string; average: number | null; scope?: 'grade' | 'comparable_cards' | 'card'; classes: Row[]};
 
 function ClassAverages({rows, mean, fullScore, label, grade}: {
 	rows: Row[];
@@ -244,10 +244,10 @@ export function SingleSubjectOverview({
 					? (
 						<>
 							{gradeAverages.map((cohort, index) => <ClassAverages key={index} rows={cohort.classes}
-								mean={cohort.average} fullScore={data.full_score} grade={cohort.grade} label='年级平均分' />)}
+								mean={cohort.average} fullScore={data.full_score} grade={cohort.grade} label={cohort.scope === 'card' ? '本题卡均分' : cohort.scope === 'comparable_cards' ? '同满分题卡均分' : '年级平均分'} />)}
 							{(classIds?.length || schoolTags?.length || includeAbsent)
 								? (
-									<Typography.Text type='secondary'>图表按全年级统计，缺考不计入均分。</Typography.Text>
+									<Typography.Text type='secondary'>{gradeAverages.some(c => c.scope && c.scope !== 'grade') ? '图表按满分一致的题卡统计，缺考不计入均分。' : '图表按全年级统计，缺考不计入均分。'}</Typography.Text>
 								)
 								: null}
 						</>

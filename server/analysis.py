@@ -157,8 +157,30 @@ def _mark_other_card_duplicates(db, group, current, rows):
     ]
 
 
+def _group_full_score(db, group):
+    tid = group.get('template_id')
+    tpl = get(db, tid, 'templates') if tid else None
+    if not tpl:
+        return None
+    return round(sum(float(q['points']) for q in (tpl.get('questions') or ())), 2)
+
+
+def _published_snapshot_rows(db, group):
+    if group.get('frozen'):
+        return card_result_rows(db, group, convert_scores=False)
+    snap_id = group.get('result_snapshot_id')
+    if not snap_id:
+        return None
+    snapshot = get(db, snap_id, 'result-snapshots')
+    if snapshot is None:
+        return None
+    return [{k: v for k, v in r.items() if k != 'converted_score'} for r in (snapshot.get('rows') or ())]
+
+
 def _grade_class_averages(db, group, scope_rows):
-    """Publish a fixed aggregate for grades already visible to this teacher."""
+    """Publish a fixed aggregate for grades already visible to this teacher,
+    merging comparable sibling cards within the same exam, subject, and grade.
+    """
     from .class_memberships import class_rows, score_rows
     from .paper_lesson import grade_key
 
@@ -171,13 +193,48 @@ def _grade_class_averages(db, group, scope_rows):
     if not visible_grades:
         return []
 
-    base = card_result_rows(db, group, convert_scores=False)
-    base = _mark_other_card_duplicates(db, group, None, base)
+    is_frozen = bool(group.get('frozen'))
+    base_full = _group_full_score(db, group)
+    subject_cards = _subject_groups(db, group.get('subject_id'), [group])
+    if all(g['id'] != group['id'] for g in subject_cards):
+        subject_cards = [group, *subject_cards]
+
     cohorts = defaultdict(list)
-    for row in class_rows(score_rows(db, group, base), expand=True):
-        grade = grade_of(row)
-        if grade in visible_grades:
-            cohorts[grade].append(row)
+    included_groups_by_grade = defaultdict(set)
+    excluded_grades = set()
+
+    for card in subject_cards:
+        same_card = card['id'] == group['id']
+        if same_card:
+            comparable = True
+            card_rows = card_result_rows(db, card, convert_scores=False)
+        else:
+            card_full = _group_full_score(db, card)
+            same_scale = (base_full is None or card_full is None or card_full == base_full)
+            if is_frozen:
+                snap_rows = _published_snapshot_rows(db, card)
+                comparable = bool(same_scale and snap_rows is not None)
+                card_rows = snap_rows if comparable else card_result_rows(db, card, convert_scores=False)
+            else:
+                comparable = same_scale
+                card_rows = card_result_rows(db, card, convert_scores=False)
+
+        if not comparable:
+            for row in class_rows(score_rows(db, card, card_rows), expand=True):
+                if _actual_answer(row):
+                    grade = grade_of(row)
+                    if grade in visible_grades:
+                        excluded_grades.add(grade)
+            continue
+
+        dedup_group = {**card, 'frozen': True} if (is_frozen and not card.get('frozen')) else card
+        marked = _mark_other_card_duplicates(db, dedup_group, None, card_rows)
+        for row in class_rows(score_rows(db, card, marked), expand=True):
+            grade = grade_of(row)
+            if grade in visible_grades:
+                cohorts[grade].append(row)
+                if _actual_answer(row) or same_card:
+                    included_groups_by_grade[grade].add(card['id'])
 
     def average(rows):
         scores = []
@@ -196,9 +253,16 @@ def _grade_class_averages(db, group, scope_rows):
         by_class = defaultdict(list)
         for row in rows:
             by_class[row['class_id']].append(row)
+        if grade not in excluded_grades:
+            scope = 'grade'
+        elif len(included_groups_by_grade[grade]) > 1:
+            scope = 'comparable_cards'
+        else:
+            scope = 'card'
         output.append({
             'grade': classes.get(rows[0]['class_id'], {}).get('grade') or rows[0].get('grade') or '',
             'average': average(rows),
+            'scope': scope,
             'classes': [{'name': cohort[0]['class_name'], 'average': average(cohort)}
                         for cohort in by_class.values()],
         })

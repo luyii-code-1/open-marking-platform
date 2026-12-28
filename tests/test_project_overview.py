@@ -287,6 +287,58 @@ def test_shared_grade_averages_agree_across_teachers_and_reuse_preloaded_snapsho
     assert per_group == {'m1': {'a': 1}, 'm2': {'b': 1}}
 
 
+def test_grade_averages_merge_comparable_split_cards_and_mark_incomparable_scope(monkeypatch):
+    from server import class_memberships
+
+    classes = [
+        {'id': 'c1', 'name': '甲班', 'grade': '高一', 'grade_id': 'g1', 'class_type': 'administrative', 'tags': []},
+        {'id': 'c2', 'name': '乙班', 'grade': '高一', 'grade_id': 'g1', 'class_type': 'administrative', 'tags': []},
+    ]
+    m1 = {'id': 'm1', 'name': '甲卷', 'subject_id': 'math', 'template_id': 't100', 'frozen': True, 'result_snapshot_id': 'snap-1'}
+    m2 = {'id': 'm2', 'name': '乙卷', 'subject_id': 'math', 'template_id': 't100', 'frozen': True, 'result_snapshot_id': 'snap-2'}
+    templates = {
+        't100': {'id': 't100', 'questions': [{'id': 'q1', 'points': 100}]},
+        't150': {'id': 't150', 'questions': [{'id': 'q2', 'points': 150}]},
+    }
+    row_c1 = dict(paper('a', '甲校', 80), class_id='c1', class_name='甲班', grade='高一', grade_id='g1')
+    row_c2 = dict(paper('b', '甲校', 60), submission_id='sub-b', class_id='c2', class_name='乙班', grade='高一', grade_id='g1')
+    snapshots = {
+        'snap-1': {'id': 'snap-1', 'rows': [row_c1]},
+        'snap-2': {'id': 'snap-2', 'rows': [row_c2]},
+    }
+
+    def fake_get(db, key, kind=None):
+        if kind == 'result-snapshots':
+            return snapshots.get(key)
+        if kind == 'templates':
+            return templates.get(key)
+        return None
+
+    monkeypatch.setattr(analysis, 'objects', lambda db, kind: classes if kind == 'classes' else [])
+    monkeypatch.setattr(analysis, 'find', lambda db, kind, **kw: [m1, m2] if kind == 'groups' else [])
+    monkeypatch.setattr(analysis, 'get', fake_get)
+    monkeypatch.setattr(analysis, '_subject_groups', lambda db, sid, fallback=(): [m1, m2] if sid == 'math' else [])
+    monkeypatch.setattr(analysis, 'card_result_rows', lambda db, grp, convert_scores=False: [dict(r) for r in snapshots[grp['result_snapshot_id']]['rows']])
+    monkeypatch.setattr(class_memberships, 'get', lambda db, key, kind=None: {'id': 'math', 'name': '数学'} if kind == 'subjects' else None)
+    monkeypatch.setattr(class_memberships, 'objects', lambda db, kind: classes if kind == 'classes' else [])
+
+    # Two comparable 100-pt cards in the same subject+grade: both teachers see unified 70.0 grade average + both classes.
+    avg_a = analysis._grade_class_averages(None, m1, [dict(row_c1)])
+    avg_b = analysis._grade_class_averages(None, m2, [dict(row_c2)])
+    assert avg_a == avg_b
+    assert avg_a[0]['average'] == 70.0 and avg_a[0]['scope'] == 'grade'
+    assert sorted(avg_a[0]['classes'], key=lambda c: c['name']) == [
+        {'name': '乙班', 'average': 60.0},
+        {'name': '甲班', 'average': 80.0},
+    ]
+
+    # When m2 uses an incomparable full score (150 vs 100) in the same grade, keep them separate and mark scope='card'.
+    m2['template_id'] = 't150'
+    avg_incomp = analysis._grade_class_averages(None, m1, [dict(row_c1)])
+    assert avg_incomp[0]['average'] == 80.0 and avg_incomp[0]['scope'] == 'card'
+    assert avg_incomp[0]['classes'] == [{'name': '甲班', 'average': 80.0}]
+
+
 def test_single_card_checks_only_visible_siblings(overview, monkeypatch):
     from server import visibility
     _, rows = overview
