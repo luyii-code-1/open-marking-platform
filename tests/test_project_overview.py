@@ -234,6 +234,59 @@ def test_reopened_snapshot_respects_teacher_class_scope_and_class_transfer(monke
     assert analysis._mark_other_card_duplicates(None, m1, teacher, [dict(snap1_row_a)])[0]['status'] == 'duplicate_subject'
 
 
+def test_shared_grade_averages_agree_across_teachers_and_reuse_preloaded_snapshots(monkeypatch):
+    from server import class_memberships
+
+    classes = [
+        {'id': 'c1', 'name': '甲班', 'grade': '高一', 'grade_id': 'g1', 'class_type': 'administrative', 'tags': []},
+        {'id': 'c2', 'name': '乙班', 'grade': '高一', 'grade_id': 'g1', 'class_type': 'administrative', 'tags': []},
+    ]
+    m1 = {'id': 'm1', 'name': '甲卷', 'subject_id': 'math', 'template_id': 'math', 'frozen': True, 'result_snapshot_id': 'snap-1'}
+    m2 = {'id': 'm2', 'name': '乙卷', 'subject_id': 'math', 'template_id': 'math', 'frozen': True, 'result_snapshot_id': 'snap-2'}
+    row_c1 = dict(paper('a', '甲校', 80), class_id='c1', class_name='甲班', grade='高一', grade_id='g1')
+    row_c2 = dict(paper('b', '甲校', 60), submission_id='sub-b1', class_id='c2', class_name='乙班', grade='高一', grade_id='g1')
+    row_c2_dup = dict(paper('b', '甲校', 70), submission_id='sub-b2', class_id='c2', class_name='乙班', grade='高一', grade_id='g1')
+    snapshots = {
+        'snap-1': {'id': 'snap-1', 'rows': [row_c1, row_c2]},
+        'snap-2': {'id': 'snap-2', 'rows': [row_c2_dup]},
+    }
+    snapshot_reads = []
+
+    def counting_get(db, key, kind=None):
+        if kind == 'result-snapshots':
+            snapshot_reads.append(key)
+            return snapshots.get(key)
+        return None
+
+    monkeypatch.setattr(analysis, 'objects', lambda db, kind: classes if kind == 'classes' else [])
+    monkeypatch.setattr(analysis, 'find', lambda db, kind, **kw: [m1, m2] if kind == 'groups' else [])
+    monkeypatch.setattr(analysis, 'get', counting_get)
+    monkeypatch.setattr(analysis, 'card_result_rows', lambda db, grp, convert_scores=False: [dict(r) for r in snapshots[grp['result_snapshot_id']]['rows']])
+    monkeypatch.setattr(class_memberships, 'get', lambda db, key, kind=None: {'id': 'math', 'name': '数学'} if kind == 'subjects' else None)
+    monkeypatch.setattr(class_memberships, 'objects', lambda db, kind: classes if kind == 'classes' else [])
+
+    # Both Class 1 teacher and Class 2 teacher MUST see the exact same shared grade/class averages (80 / 甲班 80 / 乙班 None).
+    avg_teacher_a = analysis._grade_class_averages(None, m1, [dict(row_c1)])
+    avg_teacher_b = analysis._grade_class_averages(None, m1, [dict(row_c2)])
+    assert avg_teacher_a == avg_teacher_b
+    assert avg_teacher_a[0]['average'] == 80
+    assert sorted(avg_teacher_a[0]['classes'], key=lambda c: c['name']) == [
+        {'name': '乙班', 'average': None},
+        {'name': '甲班', 'average': 80},
+    ]
+
+    # Preloaded frozen rows must be reused directly without re-reading result-snapshots from DB.
+    snapshot_reads.clear()
+    totals, per_group = analysis._subject_snapshot_counts(
+        None, {'math'}, current={'id': 't1', 'role': 'teacher'},
+        loaded_groups=[m1, m2],
+        preloaded_rows={'m1': [row_c1], 'm2': [row_c2_dup]},
+    )
+    assert snapshot_reads == []
+    assert totals == {('math', 'a'): 1, ('math', 'b'): 1}
+    assert per_group == {'m1': {'a': 1}, 'm2': {'b': 1}}
+
+
 def test_single_card_checks_only_visible_siblings(overview, monkeypatch):
     from server import visibility
     _, rows = overview

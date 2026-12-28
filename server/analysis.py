@@ -59,11 +59,14 @@ def _subject_groups(db, subject_id, fallback_groups=()):
 def _snapshot_actual_counts(db, group, current=None, rows=None):
     """Count actual answers per student_id recorded in a group's latest published snapshot.
 
-    When `group` has a stored `result-snapshots` record, frozen and reopened states take the
-    exact same path: read the immutable snapshot rows and, for non-admin/manager callers,
-    project through `class_scope` + `score_rows` directly without depending on live
-    `result_groups` membership (which may change if a student transfers classes before reopen).
+    When `group` is frozen and the caller has already loaded & projected `rows` (via
+    `published_rows`), reuse those rows directly to avoid re-reading and re-projecting the
+    same snapshot. Otherwise, read the immutable `result-snapshots` record and, for
+    non-admin/manager callers, project through `class_scope` + `score_rows` directly without
+    depending on live `result_groups` membership.
     """
+    if group.get('frozen') and rows is not None:
+        return Counter(r['student_id'] for r in rows if _actual_answer(r))
     snap_id = group.get('result_snapshot_id')
     snapshot = get(db, snap_id, 'result-snapshots') if snap_id else None
     if snapshot is not None:
@@ -78,9 +81,7 @@ def _snapshot_actual_counts(db, group, current=None, rows=None):
         return Counter(r['student_id'] for r in snap_rows if _actual_answer(r))
     if not group.get('frozen'):
         return Counter()
-    if rows is not None:
-        src = rows
-    elif current is None:
+    if current is None:
         src = card_result_rows(db, group, convert_scores=False)
     else:
         try:
@@ -156,7 +157,7 @@ def _mark_other_card_duplicates(db, group, current, rows):
     ]
 
 
-def _grade_class_averages(db, group, scope_rows, current=None):
+def _grade_class_averages(db, group, scope_rows):
     """Publish a fixed aggregate for grades already visible to this teacher."""
     from .class_memberships import class_rows, score_rows
     from .paper_lesson import grade_key
@@ -171,7 +172,7 @@ def _grade_class_averages(db, group, scope_rows, current=None):
         return []
 
     base = card_result_rows(db, group, convert_scores=False)
-    base = _mark_other_card_duplicates(db, group, current, base)
+    base = _mark_other_card_duplicates(db, group, None, base)
     cohorts = defaultdict(list)
     for row in class_rows(score_rows(db, group, base), expand=True):
         grade = grade_of(row)
@@ -220,7 +221,7 @@ def analyze(db,group_id,current,metric='raw',include_absent=False,pass_ratio=.6,
     scope_rows=published_rows(db,group,current) if group.get('frozen') else results_for(db,group_id,current)
     grade_averages = []
     if include_grade_averages and current['role'] == 'teacher' and metric == 'raw' and not section_key:
-        grade_averages = _grade_class_averages(db, group, scope_rows, current=current)
+        grade_averages = _grade_class_averages(db, group, scope_rows)
     scope_rows = _mark_other_card_duplicates(db, group, current, scope_rows)
     if section_key:
         scope_rows = [project_row_to_section(r, active_questions, section_key) for r in scope_rows]
