@@ -874,14 +874,16 @@ def deploy_release(args, revision, ssh, ensure_owned):
             route_inventory='from server.main import app; import json; print(json.dumps({p:sorted(m) for p,m in app.openapi()["paths"].items()}))'
             routes=json.loads(command('docker exec -e PYTHONPATH=/app omp-production-api-1 python -c '+shlex.quote(route_inventory)))
             openapi_check=(
-                'import urllib.request, urllib.error\n'
-                'req = urllib.request.Request("http://127.0.0.1:8000/openapi.json", headers={"Accept": "application/json"})\n'
+                'import http.client\n'
+                'conn = http.client.HTTPConnection("127.0.0.1", 8000, timeout=5)\n'
                 'try:\n'
-                '    with urllib.request.urlopen(req, timeout=5) as resp:\n'
-                '        status, headers = resp.status, {k.lower(): v for k, v in resp.headers.items()}\n'
-                'except urllib.error.HTTPError as err:\n'
-                '    status, headers = err.code, {k.lower(): v for k, v in err.headers.items()}\n'
-                'assert status == 404 and "no-store" in headers.get("cache-control", "") and "location" not in headers, (status, headers)\n'
+                '    conn.request("GET", "/openapi.json", headers={"Accept": "application/json"})\n'
+                '    resp = conn.getresponse()\n'
+                '    resp.read()\n'
+                '    headers = {k.lower(): v for k, v in resp.getheaders()}\n'
+                '    assert resp.status == 404 and "no-store" in headers.get("cache-control", "") and "location" not in headers, (resp.status, headers)\n'
+                'finally:\n'
+                '    conn.close()\n'
             )
             command('docker exec -e PYTHONPATH=/app omp-production-api-1 python -c '+shlex.quote(openapi_check))
             verify_access_routes(routes)

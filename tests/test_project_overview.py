@@ -121,37 +121,45 @@ def test_dual_published_cards_duplicate_remains_stable_across_reopen(monkeypatch
     }
     monkeypatch.setattr(analysis, 'project_result_groups', lambda db, pid, user: (project, subjects, cards))
     monkeypatch.setattr(analysis, 'objects', lambda db, kind: grades)
+    monkeypatch.setattr(analysis, 'find', lambda db, kind, **kw: cards if kind == 'groups' else [])
     monkeypatch.setattr(analysis, 'require', lambda db, key, kind: {'questions': [{'points': 100}]})
     monkeypatch.setattr(analysis, 'get', lambda db, key, kind=None: snapshots.get(key) if kind == 'result-snapshots' else None)
-    monkeypatch.setattr(analysis, 'results_for', lambda db, gid, user: rows[gid])
+    monkeypatch.setattr(analysis, 'results_for', lambda db, gid, user, convert_scores=True: rows[gid])
     monkeypatch.setattr(gradebook, 'published_rows', lambda db, group, user: rows[group['id']])
 
-    before_reopen = analysis.project_overview('exam', current={'id': 'owner', 'role': 'admin'})
+    admin = {'id': 'owner', 'role': 'admin'}
+    before_reopen = analysis.project_overview('exam', current=admin)
     assert before_reopen['total_summary']['duplicate'] == 2
     assert {c['group_id']: c['average'] for c in before_reopen['subjects']} == {'m1': None, 'm2': None}
+    # Single-card drill-down agrees with project overview on dual published conflict.
+    assert analysis._mark_other_card_duplicates(None, cards[0], admin, [dict(rows['m1'][0])])[0]['status'] == 'duplicate_subject'
 
-    # Reopening m2 (or editing m2 live rows before republish) preserves m1's overview duplicate state until m2 republishes.
+    # Reopening m2 (or editing m2 live rows before republish) keeps both single-card and overview duplicate state stable until republish.
     cards[1]['frozen'] = False
-    after_reopen = analysis.project_overview('exam', current={'id': 'owner', 'role': 'admin'})
+    after_reopen = analysis.project_overview('exam', current=admin)
     assert after_reopen['total_summary']['duplicate'] == 2
     assert {c['group_id']: c['average'] for c in after_reopen['subjects']} == {'m1': None, 'm2': None}
+    assert analysis._mark_other_card_duplicates(None, cards[0], admin, [dict(rows['m1'][0])])[0]['status'] == 'duplicate_subject'
 
     rows['m2'] = [paper('a', '甲校', status='unscanned')]
-    mid_edit = analysis.project_overview('exam', current={'id': 'owner', 'role': 'admin'})
+    mid_edit = analysis.project_overview('exam', current=admin)
     assert {c['group_id']: c['duplicate'] for c in mid_edit['subjects']} == {'m1': 1, 'm2': 0}
+    assert analysis._mark_other_card_duplicates(None, cards[0], admin, [dict(rows['m1'][0])])[0]['status'] == 'duplicate_subject'
 
-    # Once m2 republishes without student 'a', m1 cleanly reflects 80.
+    # Once m2 republishes without student 'a', m1 cleanly reflects 80 across single-card and overview.
     cards[1]['result_snapshot_id'] = 'snap-2-clean'
     cards[1]['frozen'] = True
     rows['m2'] = [paper('b', '甲校', 75)]
-    after_republish = analysis.project_overview('exam', current={'id': 'owner', 'role': 'admin'})
+    after_republish = analysis.project_overview('exam', current=admin)
     assert {c['group_id']: c['average'] for c in after_republish['subjects']} == {'m1': 80, 'm2': 75}
+    assert analysis._mark_other_card_duplicates(None, cards[0], admin, [dict(rows['m1'][0])])[0]['total'] == 80
 
     # If m2 later reopens and receives a stray unpublished scan for 'a', frozen m1 stays 80 while m2 flags duplicate.
     cards[1]['frozen'] = False
     rows['m2'] = [dict(paper('a', '甲校', 60), submission_id='stray-a'), paper('b', '甲校', 75)]
-    after_stray = analysis.project_overview('exam', current={'id': 'owner', 'role': 'admin'})
+    after_stray = analysis.project_overview('exam', current=admin)
     assert {c['group_id']: (c['duplicate'], c['average']) for c in after_stray['subjects']} == {'m1': (0, 80), 'm2': (1, 75)}
+    assert analysis._mark_other_card_duplicates(None, cards[0], admin, [dict(rows['m1'][0])])[0]['total'] == 80
 
 
 def test_project_with_subjects_but_no_card_has_no_publication_or_scoring_progress(overview, monkeypatch):
@@ -174,6 +182,53 @@ def test_joint_exam_without_unique_school_stays_in_card_only(overview):
     assert sum(r['analyzed'] for r in data['schools']) == 4
     assert load(school_tag='甲校')['total_summary']['analyzed'] == 2
     assert load(school_tag='乙校')['total_summary']['analyzed'] == 2
+
+
+def test_reopened_snapshot_respects_teacher_class_scope_and_class_transfer(monkeypatch):
+    from server import class_memberships, review, visibility
+
+    classes = [
+        {'id': 'c1', 'name': '一班', 'grade': '高一', 'grade_id': 'g1', 'class_type': 'administrative', 'tags': []},
+        {'id': 'c2', 'name': '二班', 'grade': '高一', 'grade_id': 'g1', 'class_type': 'administrative', 'tags': []},
+    ]
+    # Student 'a' currently belongs to visible class c1, while historical m2 snapshot recorded 'a' in invisible class c2.
+    students = [
+        {'id': 'a', 'name': '学生a', 'class_id': 'c1', 'teaching_class_ids': []},
+        {'id': 'b', 'name': '学生b', 'class_id': 'c1', 'teaching_class_ids': []},
+    ]
+    m1 = {'id': 'm1', 'name': '甲卷', 'subject_id': 'math', 'template_id': 'math', 'frozen': True, 'result_snapshot_id': 'snap-1'}
+    m2 = {'id': 'm2', 'name': '乙卷', 'subject_id': 'math', 'template_id': 'math', 'frozen': True, 'result_snapshot_id': 'snap-2'}
+    snap1_row_a = dict(paper('a', '甲校', 80), class_id='c1', class_name='一班', grade='高一', grade_id='g1')
+    snap2_row_a_in_c2 = dict(paper('a', '甲校', 70), submission_id='second-a', class_id='c2', class_name='二班', grade='高一', grade_id='g1')
+    snap2_row_b_in_c1 = dict(paper('b', '甲校', 90), submission_id='sub-b', class_id='c1', class_name='一班', grade='高一', grade_id='g1')
+    snapshots = {
+        'snap-1': {'id': 'snap-1', 'rows': [snap1_row_a]},
+        'snap-2': {'id': 'snap-2', 'rows': [snap2_row_a_in_c2, snap2_row_b_in_c1]},
+    }
+    teacher = {'id': 't1', 'role': 'teacher'}
+
+    monkeypatch.setattr(analysis, 'get', lambda db, key, kind=None: snapshots.get(key) if kind == 'result-snapshots' else None)
+    monkeypatch.setattr(analysis, 'find', lambda db, kind, **kw: [m1, m2] if kind == 'groups' else [])
+    monkeypatch.setattr(visibility, 'result_groups', lambda db, uid: {'m1', 'm2'})
+    monkeypatch.setattr(review, 'result_class_scope', lambda db, group, current: {'c1'})
+    monkeypatch.setattr(class_memberships, 'get', lambda db, key, kind=None: {'id': 'math', 'name': '数学'} if kind == 'subjects' else None)
+    monkeypatch.setattr(class_memberships, 'objects', lambda db, kind: classes if kind == 'classes' else students)
+    monkeypatch.setattr(
+        analysis,
+        'results_for',
+        lambda db, gid, user, convert_scores=True: class_memberships.score_rows(
+            db, m1 if gid == 'm1' else m2, snapshots['snap-1' if gid == 'm1' else 'snap-2']['rows'], {'c1'}
+        ),
+    )
+
+    # While m2 is frozen, invisible-class c2 row is filtered out by score_rows -> m1 preserves 80.
+    assert analysis._snapshot_actual_counts(None, m2, current=teacher) == {'b': 1}
+    assert analysis._mark_other_card_duplicates(None, m1, teacher, [dict(snap1_row_a)])[0]['total'] == 80
+
+    # After m2 reopens (frozen=False), _snapshot_actual_counts applies the exact same class scope projection -> still excludes c2 row!
+    m2['frozen'] = False
+    assert analysis._snapshot_actual_counts(None, m2, current=teacher) == {'b': 1}
+    assert analysis._mark_other_card_duplicates(None, m1, teacher, [dict(snap1_row_a)])[0]['total'] == 80
 
 
 def test_single_card_checks_only_visible_siblings(overview, monkeypatch):

@@ -356,7 +356,7 @@ def build_table(db, current, project_id, subject_id='', grade_id='', group_id=''
     for g in groups:
         is_pub = bool(g.get('frozen'))
         rows = published_rows(db, g, current) if is_pub else results_for(db, g['id'], current)
-        snap_counts = _snapshot_actual_counts(db, g, rows)
+        snap_counts = _snapshot_actual_counts(db, g, current=current, rows=rows)
         for sid_student, cnt in snap_counts.items():
             subject_snap_counts[(g['subject_id'], sid_student)] += cnt
         # A restricted view may omit the other half of a historical conflict.
