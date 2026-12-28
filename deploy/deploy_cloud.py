@@ -332,8 +332,19 @@ def verify_separate_assistant_access(http, url):
     for path in ('/docs','/redoc','/openapi.json'):
         for accept in ('text/html','application/json'):
             response=http.get(url+path,headers={'Accept':accept},follow_redirects=False)
-            if (response.status_code!=404 or 'no-store' not in response.headers.get('Cache-Control','')
-                    or 'Location' in response.headers):
+            app_disabled=(
+                response.status_code==404
+                and 'no-store' in response.headers.get('Cache-Control','')
+                and 'Location' not in response.headers
+            )
+            waf_blocked=(
+                path=='/openapi.json'
+                and response.status_code in (403, 467)
+                and 'Location' not in response.headers
+                and 'application/json' not in response.headers.get('Content-Type','').lower()
+                and '"openapi"' not in response.text
+            )
+            if not (app_disabled or waf_blocked):
                 raise RuntimeError('Production API reference is not disabled: '+path)
     if http.get(url+'/docs/oauth2-redirect',follow_redirects=False).status_code!=404:
         raise RuntimeError('Production Swagger OAuth redirect is still enabled')
@@ -862,6 +873,17 @@ def deploy_release(args, revision, ssh, ensure_owned):
                         raise RuntimeError('Anonymous request was not rejected on '+domain+protected)
             route_inventory='from server.main import app; import json; print(json.dumps({p:sorted(m) for p,m in app.openapi()["paths"].items()}))'
             routes=json.loads(command('docker exec -e PYTHONPATH=/app omp-production-api-1 python -c '+shlex.quote(route_inventory)))
+            openapi_check=(
+                'import urllib.request, urllib.error\n'
+                'req = urllib.request.Request("http://127.0.0.1:8000/openapi.json", headers={"Accept": "application/json"})\n'
+                'try:\n'
+                '    with urllib.request.urlopen(req, timeout=5) as resp:\n'
+                '        status, headers = resp.status, {k.lower(): v for k, v in resp.headers.items()}\n'
+                'except urllib.error.HTTPError as err:\n'
+                '    status, headers = err.code, {k.lower(): v for k, v in err.headers.items()}\n'
+                'assert status == 404 and "no-store" in headers.get("cache-control", "") and "location" not in headers, (status, headers)\n'
+            )
+            command('docker exec -e PYTHONPATH=/app omp-production-api-1 python -c '+shlex.quote(openapi_check))
             verify_access_routes(routes)
             for route in ('/api/v1/gradebook','/api/v1/comparison','/api/v1/conversion-bindings','/api/v1/projects/{identifier}/files','/api/v1/system/service-status',
                           '/api/v1/system/site-domains','/api/v1/system/site-origin','/api/v1/system/logging',
