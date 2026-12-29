@@ -43,7 +43,6 @@ import {MobileMarking} from './MobileMarking';
 import {readMobileTask, type Platform} from './mobilePlatform';
 import {MobileTeacherWorkspace} from './MobileTeacherWorkspace';
 import {RealtimeStatus} from './RealtimeStatus';
-import {MaintenanceBanner} from './MaintenanceBanner';
 import {
 	localProjectId,
 	projectQuestions,
@@ -339,7 +338,6 @@ function MobileWorkspace({user, authToken, page, location, navigate, acceptUser,
 	if (isFullscreenMarking) {
 		return (
 			<>
-				<MaintenanceBanner compact />
 				<MobileMarking
 					key={`${location.templateId}:${location.questionId}`}
 					initialProjectId={location.projectId}
@@ -362,7 +360,6 @@ function MobileWorkspace({user, authToken, page, location, navigate, acceptUser,
 
 	return (
 		<div className='m-adm-shell'>
-			<MaintenanceBanner compact />
 			{page === 'account'
 				? (
 					<MobileAccount

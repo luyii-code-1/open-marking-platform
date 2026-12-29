@@ -1,4 +1,4 @@
-.rc-panel{position:fixed;z-index:1060;width:360px;max-width:calc(100vw - 16px);height:540px;max-height:calc(100vh - 96px);background:#fff;border:1px solid #d9dee6;border-radius:8px;box-shadow:0 12px 32px rgba(15,23,42,.16);display:flex;flex-direction:column;overflow:hidden}
+.rc-panel{position:fixed;z-index:1060;width:360px;max-width:calc(100vw - 16px);height:540px;max-height:calc(100vh - 96px - var(--omp-maintenance-banner-h,0px));background:#fff;border:1px solid #d9dee6;border-radius:8px;box-shadow:0 12px 32px rgba(15,23,42,.16);display:flex;flex-direction:column;overflow:hidden}
 .rc-header{height:40px;padding:0 8px 0 12px;border-bottom:1px solid #e3e7ed;background:#fafafa;display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:move;user-select:none;flex-shrink:0}
 .rc-title{display:flex;align-items:center;gap:8px;min-width:0;overflow:hidden}
 .rc-title strong{font-size:13px;font-weight:600;color:#141414;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

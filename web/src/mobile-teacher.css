@@ -34,7 +34,7 @@
 }
 
 .m-shell {
-  min-height: var(--mobile-vh, 100dvh);
+  min-height: calc(var(--mobile-vh, 100dvh) - var(--omp-maintenance-banner-h, 0px));
   display: flex;
   flex-direction: column;
   background: var(--m-wash);
@@ -576,7 +576,7 @@
 
 /* Mobile Marking Fullscreen Workspace */
 .m-marking {
-  height: var(--mobile-vh, 100dvh);
+  height: calc(var(--mobile-vh, 100dvh) - var(--omp-maintenance-banner-h, 0px));
   width: 100%;
   max-width: 100%;
   min-width: 0;

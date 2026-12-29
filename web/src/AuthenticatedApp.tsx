@@ -41,7 +41,6 @@ import {
 } from './examNavigation';
 import {ReviewWorkspace} from './ReviewWorkspace';
 import {RealtimeStatus} from './RealtimeStatus';
-import {MaintenanceBanner} from './MaintenanceBanner';
 import {SessionActivity} from './SessionActivity';
 import {settleReviewWrites} from './reviewStore';
 import type {ProjectFilter} from './reviewProjects';
@@ -87,16 +86,12 @@ function Workspace({user, authToken, offlineAccess, management, page, location, 
 	const [reviewFilter, setReviewFilter] = useState<ProjectFilter>('in_progress');
 	const {mode: themeMode, resolved: resolvedTheme, setMode: setThemeMode} = useThemeMode();
 	const setPage = (page: string) => navigate('#/' + page);
-	const openMaintenanceSettings = user.role === 'admin' && !offlineAccess && !(page === 'settings' && location.section === 'maintenance')
-		? () => navigate('#/settings/maintenance')
-		: undefined;
 	if (location.page === 'site-traffic') {
 		if (user.role !== 'admin' || offlineAccess) {
 			return <main className='screen-center'><Alert type='warning' showIcon message='仅系统管理员可访问 站点访问统计' action={<Button onClick={() => setPage('dashboard')}>返回工作概览</Button>} /></main>;
 		}
 
 		return <><SessionActivity token={authToken}/><RealtimeStatus key={authToken} user={user} onProfile={acceptUser} onExpired={endSession}/>
-			<MaintenanceBanner onOpenSettings={openMaintenanceSettings} />
 			<SiteTraffic view={trafficView(location.section)} onView={view => navigate('#/site-traffic/' + view)} onExit={() => setPage('dashboard')} account={user.name} />
 		</>;
 	}
@@ -112,7 +107,6 @@ function Workspace({user, authToken, offlineAccess, management, page, location, 
 				? 'objective'
 				: 'anomalies';
 		return <><SessionActivity token={authToken}/><RealtimeStatus key={authToken} user={user} onProfile={acceptUser} onExpired={endSession}/><ReviewWorkspace key={`${user.id}:${authToken}`} user={user} offline={offlineAccess} onVerified={acceptUser} onLoginRequired={endSession}>
-			<MaintenanceBanner onOpenSettings={openMaintenanceSettings} />
 			<ExceptionCorrectionCenter
 				initialMode={initialMode}
 				initialProjectId={location.projectId}
@@ -161,16 +155,15 @@ function Workspace({user, authToken, offlineAccess, management, page, location, 
 	];
 	const title = items.flatMap(i => 'children' in i ? i.children || [] : [i]).find(i => i.key === page)?.label || '工作概览';
 	return <><SessionActivity token={authToken}/><RealtimeStatus key={authToken} user={user} onProfile={acceptUser} onExpired={endSession}/><ReviewWorkspace key={`${user.id}:${authToken}`} user={user} offline={offlineAccess} onVerified={acceptUser} onLoginRequired={endSession}>{page === 'marking' && location.templateId && location.questionId
-		? <main className='review-fullscreen'><MaintenanceBanner onOpenSettings={openMaintenanceSettings} /><Marking key={`${location.templateId}:${location.questionId}`} admin={false} initialProjectId={location.projectId} initialTemplateId={location.templateId} initialQuestionId={location.questionId} onExit={id => navigate(markingPath(id || location.projectId))} /></main>
+		? <main className='review-fullscreen'><Marking key={`${location.templateId}:${location.questionId}`} admin={false} initialProjectId={location.projectId} initialTemplateId={location.templateId} initialQuestionId={location.questionId} onExit={id => navigate(markingPath(id || location.projectId))} /></main>
 		: page === 'exams' && location.groupId && location.section === 'template'
-			? <main className='template-fullscreen'><MaintenanceBanner onOpenSettings={openMaintenanceSettings} /><Exams location={location} navigate={navigate}/></main>
+			? <main className='template-fullscreen'><Exams location={location} navigate={navigate}/></main>
 			: <Layout className='app-shell'>
 				<Layout.Sider width={200} collapsedWidth={64} collapsed={collapsed} className='sidebar' breakpoint='lg' onBreakpoint={broken => setCollapsed(broken)}>
 					<Brand compact={collapsed} />
 					<Menu theme={resolvedTheme} mode='inline' items={items} selectedKeys={[page]} onClick={({key}) => setPage(key)} />
 				</Layout.Sider>
 				<Layout>
-					<MaintenanceBanner onOpenSettings={openMaintenanceSettings} />
 					<Layout.Header className='topbar'><Space className='topbar-left'><Button type='text' aria-label={collapsed ? '展开导航' : '收起导航'} icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />} onClick={() => setCollapsed(!collapsed)} /><span className='breadcrumb'><span className='breadcrumb-root'>{management ? '管理后台' : '教师端'}</span><span className='breadcrumb-sep'>/</span><strong className='breadcrumb-current'>{title}</strong></span></Space><Space size={8} className='topbar-actions'><ServerLoadIndicator disabled={offlineAccess} /><WorkspaceNotificationButton/><Dropdown trigger={['click']} menu={{
 						items: [
 							{key: 'role-info', disabled: true, label: <span>{user.name}（{user.role === 'admin' ? '系统管理员' : user.role === 'manager' ? '管理教师' : '阅卷教师'}）</span>},

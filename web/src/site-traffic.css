@@ -438,7 +438,7 @@
 
 /* Access analytics workspace */
 .guard-workspace {
-  min-height: 100dvh;
+  min-height: calc(100dvh - var(--omp-maintenance-banner-h, 0px));
   display: grid;
   grid-template-columns: 224px minmax(0, 1fr);
   background: #f5f7fa;
@@ -450,8 +450,8 @@
   flex-direction: column;
   gap: 20px;
   position: sticky;
-  top: 0;
-  height: 100dvh;
+  top: var(--omp-maintenance-banner-h, 0px);
+  height: calc(100dvh - var(--omp-maintenance-banner-h, 0px));
   color: #d8e1ec;
   background: #141f2d;
   border-right: 1px solid #223247;

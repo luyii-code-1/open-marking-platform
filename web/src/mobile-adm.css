@@ -96,7 +96,7 @@ html.omp-mobile-adm .adm-tab-bar {
 
 /* Mobile Shell & Fixed TabBar */
 .m-adm-shell {
-  min-height: var(--mobile-vh, 100dvh);
+  min-height: calc(var(--mobile-vh, 100dvh) - var(--omp-maintenance-banner-h, 0px));
   display: flex;
   flex-direction: column;
   background: var(--adm-color-box);
@@ -105,9 +105,18 @@ html.omp-mobile-adm .adm-tab-bar {
 
 .m-adm-header-sticky {
   position: sticky;
-  top: 0;
+  top: var(--omp-maintenance-banner-h, 0px);
   z-index: 30;
   background: var(--adm-color-background);
+}
+
+html.has-maintenance-banner .m-adm-header-sticky .adm-nav-bar {
+  padding-top: 0;
+  height: 46px;
+}
+
+html.has-maintenance-banner .m-marking .adm-nav-bar {
+  padding-top: 0;
 }
 
 .m-adm-body {

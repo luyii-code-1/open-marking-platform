@@ -63,6 +63,8 @@ import {
 	type ExitCheckPayload,
 } from './scanner-bridge';
 import {useScannerInterfaceUpdate} from './scannerInterfaceUpdate';
+import {MaintenanceBanner} from './MaintenanceBanner';
+import {applyMaintenanceState, canQueryMaintenanceOrigin, refreshMaintenanceMode} from './maintenanceMode';
 import {uiTheme} from './uiTheme';
 import {Brand} from './Brand';
 import {cardName, paperWorkbenchPath} from './examNavigation';
@@ -405,6 +407,35 @@ function Scanner() {
 	const locked = busy || !!state?.capturing || stopping || !!state?.syncing;
 	const working = locked || !!state?.processing || !!state?.batch_job?.running;
 	const newInterface = useScannerInterfaceUpdate(online, state?.server_url) || Boolean(state?.web_update?.available);
+	useEffect(() => {
+		if (!canQueryMaintenanceOrigin(state?.server_url)) {
+			applyMaintenanceState({enabled: false, message: '', env_locked: false});
+			return;
+		}
+
+		void refreshMaintenanceMode();
+		const poll = () => {
+			if (!document.hidden && navigator.onLine) {
+				void refreshMaintenanceMode();
+			}
+		};
+
+		const timer = window.setInterval(poll, 20_000);
+		const onFocus = () => poll();
+		const onOnline = () => void refreshMaintenanceMode();
+		const onVisibility = () => poll();
+		const unwatch = watchScanner(() => poll());
+		window.addEventListener('focus', onFocus);
+		window.addEventListener('online', onOnline);
+		document.addEventListener('visibilitychange', onVisibility);
+		return () => {
+			window.clearInterval(timer);
+			window.removeEventListener('focus', onFocus);
+			window.removeEventListener('online', onOnline);
+			document.removeEventListener('visibilitychange', onVisibility);
+			unwatch();
+		};
+	}, [state?.server_url, online]);
 	const pendingLink = useRef(() => {});
 	pendingLink.current = () => {
 		void showPending(true);
@@ -1145,11 +1176,14 @@ function Scanner() {
 
 	if (state && (!state.device_preferences || typeof state.session_open !== 'boolean' || state.local_batch_groups !== true)) {
 		return (
-			<main className='scanner-unavailable'>
-				<Typography.Title level={3}>请更新扫描客户端</Typography.Title>
-				<p>从管理后台的扫描台下载安装包后重新打开。</p>
-				<Button icon={<DesktopOutlined />} onClick={() => action('offlinePage')}>打开已安装版本的本地页面</Button>
-			</main>
+			<>
+				<MaintenanceBanner />
+				<main className='scanner-unavailable'>
+					<Typography.Title level={3}>请更新扫描客户端</Typography.Title>
+					<p>从管理后台的扫描台下载安装包后重新打开。</p>
+					<Button icon={<DesktopOutlined />} onClick={() => action('offlinePage')}>打开已安装版本的本地页面</Button>
+				</main>
+			</>
 		);
 	}
 
@@ -1210,6 +1244,7 @@ function Scanner() {
 
 	return (
 		<Layout className='scanner-app'>
+			<MaintenanceBanner />
 			<Layout.Header className='scanner-header'>
 				<div className='scanner-header-brand'>
 					<Brand compact />

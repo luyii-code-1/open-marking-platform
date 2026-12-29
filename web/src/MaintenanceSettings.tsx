@@ -98,7 +98,7 @@ export default function MaintenanceSettings() {
 					<Form layout='vertical' onFinish={save}>
 						<Form.Item
 							label='启用维护模式（全部数据只读）'
-							extra='开启后页面顶部将显示黄色维护提示线，所有业务、配置、账号、扫描入库、阅卷评分、删除与日志自动清理均暂停。'
+							extra='开启后全站顶部将显示通栏维护横幅并弹窗提示一次，所有业务、配置、账号、扫描入库、阅卷评分、删除与日志自动清理均暂停。'
 						>
 							<Switch
 								checked={envLocked ? true : enabled}
@@ -114,7 +114,7 @@ export default function MaintenanceSettings() {
 						<Form.Item
 							label='维护提示文案（可选）'
 							htmlFor='maintenance-message'
-							extra='显示在页面顶部黄色维护提示线及只读拦截提示中，最多 200 字。'
+							extra='显示在顶部维护横幅、提示弹窗及只读拦截提示中，最多 200 字；修改文案后会重新向用户弹窗提示。'
 						>
 							<Input.TextArea
 								id='maintenance-message'

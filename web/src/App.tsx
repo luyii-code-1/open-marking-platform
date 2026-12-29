@@ -24,6 +24,7 @@ import {
 import {usePageViews} from './usePageViews';
 import {useAccountActivity} from './useAccountActivity';
 import {Login} from './Login';
+import {MaintenanceBanner} from './MaintenanceBanner';
 import {cachedReviewUser, rememberReviewUser} from './reviewStore';
 import {loadPage, PageLoading} from './loadPage';
 import {
@@ -177,6 +178,12 @@ export function App() {
 	const management = user?.role === 'admin' && !offlineAccess;
 	const page = user ? resolveWorkspacePage(location, user.role, offlineAccess) : 'dashboard';
 	const waiting = checking || (!!user && verifiedToken !== authToken);
+	const onMaintenanceRoute = location.page === 'settings' && location.section === 'maintenance';
+	const isMaintenanceSettingsPage = Boolean(user && management && !waiting && !assistantAuthorization && !location.apiDocs && onMaintenanceRoute);
+	const suppressMaintenanceModal = isMaintenanceSettingsPage || (waiting && onMaintenanceRoute);
+	const openMaintenanceSettings = user && management && !waiting && !assistantAuthorization && !location.apiDocs && !isMaintenanceSettingsPage
+		? () => navigate('#/settings/maintenance')
+		: undefined;
 	const displayed = assistantAuthorization
 		? null
 		: !user
@@ -188,42 +195,40 @@ export function App() {
 	const verified = user && !waiting && !offlineAccess && verifiedToken === authToken;
 	const embeddedAuthorization = assistantAuthorization && window.self !== window.top;
 	useAccountActivity(verified && !embeddedAuthorization ? authToken : '', user?.role || '', location, management && !assistantAuthorization && !location.apiDocs ? 'desktop' : platform);
+	let content;
 	if (embeddedAuthorization) {
-		return <main className='screen-center login-content'>
+		content = <main className='screen-center login-content'>
 			<section className='login-card'>
 				<h3>AI 助手授权</h3>
 				<a className='login-button primary' href={assistantOAuthPath(location.assistantUserCode)} target='_blank' rel='noopener noreferrer'>在新标签页打开授权</a>
 			</section>
 		</main>;
-	}
-
-	if (waiting) {
-		return <div className='screen-center'><PageLoading/></div>;
-	}
-
-	if (!user) {
-		return <Login mobile={platform === 'mobile'} assistantAuthorization={assistantAuthorization}
+	} else if (waiting) {
+		content = <div className='screen-center'><PageLoading/></div>;
+	} else if (!user) {
+		content = <Login mobile={platform === 'mobile'} assistantAuthorization={assistantAuthorization}
 			sessionNotice={sessionNotice} onDismissSessionNotice={clearSessionNotice} onLogin={handleLogin} />;
-	}
-
-	if (assistantAuthorization) {
-		return <AssistantAuthorization key={`${user.id}:${authToken}:${location.assistantUserCode || ''}`}
+	} else if (assistantAuthorization) {
+		content = <AssistantAuthorization key={`${user.id}:${authToken}:${location.assistantUserCode || ''}`}
 			user={user} code={location.assistantUserCode} mobile={platform === 'mobile'} offline={offlineAccess}
 			home={workspaceHome(user.role, platform)}
 			onCode={code => navigate(assistantOAuthPath(code), true)} />;
-	}
-
-	if (location.apiDocs) {
-		return <ApiDocsAccess key={`${location.apiDocs}:${authToken}`} target={location.apiDocs} authToken={authToken} offline={offlineAccess} />;
-	}
-
-	if (platform === 'mobile' && (!management || page === 'results')) {
-		return <MobileTeacherApp key={`mobile:${user.id}:${authToken}`} user={user} authToken={authToken} offlineAccess={offlineAccess}
+	} else if (location.apiDocs) {
+		content = <ApiDocsAccess key={`${location.apiDocs}:${authToken}`} target={location.apiDocs} authToken={authToken} offline={offlineAccess} />;
+	} else if (platform === 'mobile' && (!management || page === 'results')) {
+		content = <MobileTeacherApp key={`mobile:${user.id}:${authToken}`} user={user} authToken={authToken} offlineAccess={offlineAccess}
 			page={page} location={location} navigate={navigate}
+			acceptUser={acceptUser} endSession={endSession} onSwitchPlatform={setPlatform} />;
+	} else {
+		content = <AuthenticatedApp key={user.id + ':' + authToken} user={user} authToken={authToken} offlineAccess={offlineAccess}
+			management={management} page={page} location={location} navigate={navigate}
 			acceptUser={acceptUser} endSession={endSession} onSwitchPlatform={setPlatform} />;
 	}
 
-	return <AuthenticatedApp key={user.id + ':' + authToken} user={user} authToken={authToken} offlineAccess={offlineAccess}
-		management={management} page={page} location={location} navigate={navigate}
-		acceptUser={acceptUser} endSession={endSession} onSwitchPlatform={setPlatform} />;
+	return (
+		<>
+			<MaintenanceBanner suppressModal={suppressMaintenanceModal} onOpenSettings={openMaintenanceSettings} />
+			{content}
+		</>
+	);
 }

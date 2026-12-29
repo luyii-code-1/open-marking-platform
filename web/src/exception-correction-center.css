@@ -1,5 +1,5 @@
 .ecc-shell {
-  height: 100dvh;
+  height: calc(100dvh - var(--omp-maintenance-banner-h, 0px));
   width: 100%;
   display: flex;
   flex-direction: column;
