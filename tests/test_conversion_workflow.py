@@ -4,7 +4,7 @@ import zipfile
 from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
-from server import db
+from server import archive, db
 from server.main import app
 from server.conversion import apply,convert,import_table,validate_conversion
 
@@ -79,7 +79,10 @@ def test_conversion_import_edit_coverage_publish_snapshot_and_revision_guard(tmp
         archived=client.post(f"/api/v1/projects/{project['id']}/archive",headers=headers)
         assert archived.status_code==200,archived.text
         with zipfile.ZipFile(tmp_path/'archives'/(archived.json()['id']+'.zip')) as package:
-            records=json.loads(package.read('data.json'))['records']
+            assert json.loads(package.read('data.json'))=={'format':'omp-project-files-1','project_id':project['id']}
+        with db.connect() as connection:
+            _,_,full=archive.collect(connection,project['id'],include_business=True)
+            records=full['records']
             assert any(r['kind']=='score-conversions' and r['data']['id']==saved['id'] for r in records)
             frozen=next(r['data'] for r in records if r['data']['id']==group['id'])
             assert frozen['conversion_snapshot']['table']['50']==75
@@ -106,8 +109,8 @@ def test_conversion_references_and_safe_soft_deletion(tmp_path, monkeypatch):
         scheme = client.post('/api/v1/score-conversions', json=scheme_body, headers=headers).json()
         sid = scheme['id']
 
-        # Manager can list score-conversions, but cannot query references or delete.
-        assert client.get('/api/v1/score-conversions', headers=manager_headers).status_code == 200
+        # Manager cannot list score-conversions, query references, or delete.
+        assert client.get('/api/v1/score-conversions', headers=manager_headers).status_code == 403
         assert client.get(f'/api/v1/score-conversions/{sid}/references', headers=manager_headers).status_code == 403
         assert client.delete(f'/api/v1/score-conversions/{sid}?base_revision=1', headers=manager_headers).status_code == 403
 

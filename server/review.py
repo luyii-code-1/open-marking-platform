@@ -2150,9 +2150,10 @@ _CARD_ROWS_LIVE_DOMAINS = (
 def _enriched_card_result_rows(db, group, convert_scores=True):
     from .cache import cached_json
     group_id = group['id']
-    is_pub = bool(group.get('frozen'))
+    snap_id = group.get('result_snapshot_id') or ''
+    is_pub = bool(group.get('frozen') and snap_id and get(db, snap_id, 'result-snapshots') is not None)
     has_uncommitted = bool(getattr(db, '_touched_domains', None))
-    cache_key = f"{group_id}:{int(bool(convert_scores))}:{int(is_pub)}:{group.get('result_snapshot_id') or ''}"
+    cache_key = f"{group_id}:{int(bool(convert_scores))}:{int(is_pub)}:{snap_id}"
     domains = _CARD_ROWS_PUBLISHED_DOMAINS if is_pub else _CARD_ROWS_LIVE_DOMAINS
     ttl = 600 if is_pub else 120
 

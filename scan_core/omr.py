@@ -1020,7 +1020,11 @@ def _resolve_calibrated_threshold(normalized, template):
     if any(q.get('choice_style') in ('bracket', 'compact') for q in template.get('questions', [])):
         width, height = dimensions(template)
         samples = []
-        if manual_binding(template):
+        ext_v4 = bool(compatible_omr.profile(template) and omr_v4.resolve_fiducial_mode(template) == 'v4')
+        if omr_v4.is_v4(template) or ext_v4:
+            y0, y1 = round((height - 5.85) * 4), round((height - 4.85) * 4)
+            samples.append([float(np.median(normalized[y0:y1, round((width - 43 + i * 5) * 4):round((width - 41 + i * 5) * 4)])) for i in range(5)])
+        elif manual_binding(template):
             samples.append([float(np.median(normalized[25:29, round((width - 43 + i * 5) * 4):round((width - 41 + i * 5) * 4)])) for i in range(5)])
         samples.append([float(np.median(normalized[round((height - 33) * 4):round((height - 30) * 4), round((63 + i * 8) * 4):round((67 + i * 8) * 4)])) for i in range(5)])
         for levels in samples:

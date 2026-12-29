@@ -64,9 +64,9 @@ def test_teacher_scope_assignment_removal_and_queue_coalescing(tmp_path,monkeypa
     foreign={**task,'template_id':str(uuid4()),'user_id':str(uuid4())}
     assert realtime.topics(person,previous[uid],previous[uid],'tasks',foreign)==set()
     async def coalesce():
-        client=realtime.Client('digest',person,previous[uid])
+        client=realtime.Client('digest',person,previous[uid],queue=asyncio.Queue(maxsize=2))
         for root in ('tasks','results','analysis'):client.offer({'type':'invalidate','roots':[root]})
-        assert client.queue.qsize()==1 and await client.queue.get()=={'type':'sync'}
+        assert client.queue.qsize()==1 and await client.queue.get()=={'type':'invalidate','roots':['analysis','results','tasks']}
     asyncio.run(coalesce())
 def test_peer_disconnect_during_close_is_handled(monkeypatch):
     import asyncio
@@ -102,7 +102,7 @@ def test_grouped_review_updates_keep_teacher_scope(tmp_path, monkeypatch):
     with db.connect() as conn:
         for _ in range(3):
             db.put(conn, 'tasks', {'template_id': template['id'], 'user_id': teacher_ids[0]})
-    _, changes = hub.collect(clients)
+    _, changes, _, _ = hub.collect(clients)
     roots = {client.person['id']: updated for client, _, _, updated in changes}
     assert roots[teacher_ids[0]] == {'tasks', 'dashboard', 'review-progress', 'results', 'analysis', 'gradebook', 'comparison', 'workspace', 'conversion-bindings'}
     assert roots[teacher_ids[1]] == {'dashboard', 'review-progress', 'results', 'analysis', 'gradebook', 'comparison', 'workspace', 'conversion-bindings'}

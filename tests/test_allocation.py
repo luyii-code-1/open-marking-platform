@@ -54,10 +54,10 @@ def test_automatic_assignment_commits_only_pending_questions(tmp_path, monkeypat
 
         response = client.post(url, json=plan, headers=admin)
         assert response.status_code == 200, response.text
-        assert response.json() == {'count': 2}
+        assert response.json() == {'count': 2, 'unassigned': 0}
         saved = client.get('/api/v1/assignments', headers=admin).json()
         assert [(row['user_ids'], row['arbitrator_ids']) for row in saved] == [([a], []), ([a, b], [c])]
-        assert client.post(url, json=plan, headers=admin).status_code == 409
+        assert client.post(url, json={**plan, 'allow_overwrite': False}, headers=admin).status_code == 409
         assert client.get('/api/v1/assignments', headers=admin).json() == saved
         with db.connect() as conn:
             assert conn.execute('SELECT COUNT(*) FROM review_allocations').fetchone()[0] == 6

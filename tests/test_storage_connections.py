@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 import pytest
 
-from server import db, storage
+from server import db, jobs, storage
 from server.main import app
 from server.storage_connections import probe, config
 from tests.test_archive_release import seed
@@ -62,7 +62,9 @@ def test_admin_connection_credentials_rotation_and_probe(configured,tmp_path):
     assert value['secret_key'].encode() not in data and value['access_key'].encode() not in data
 
 
-def test_project_switch_preserves_original_remote_and_release_all_copies(configured):
+def test_project_switch_preserves_original_remote_and_release_all_copies(configured,monkeypatch):
+    monkeypatch.setenv('OMP_TASK_MODE','celery')
+    monkeypatch.setattr(jobs.run,'apply_async',lambda *args,**kwargs:None)
     client,headers,project,page,task,template,content,remote,deleted=configured
     first=add(client,headers,connection('first-bucket'));second=add(client,headers,connection('second-bucket'))
     path='pages/'+page['id']+'.image'
@@ -77,12 +79,26 @@ def test_project_switch_preserves_original_remote_and_release_all_copies(configu
     storage.local_path(path).unlink()
     assert storage.materialize(path).read_bytes()==content
     archive=client.post(f"/api/v1/projects/{project['id']}/archive",headers=headers).json()
-    preview=client.post(f"/api/v1/projects/{project['id']}/release-preview",headers=headers,json={'archive_id':archive['id'],'mode':'all'})
-    assert preview.status_code==200,preview.text
-    assert len(preview.json()['files'][0]['remote_ids'])==2
-    result=client.post(f"/api/v1/projects/{project['id']}/release",headers=headers,json={'plan_id':preview.json()['id'],'confirm':True})
-    assert result.status_code==200 and result.json()['status']=='completed',result.text
+    rejected=client.post(f"/api/v1/projects/{project['id']}/release-preview",headers=headers,json={'archive_id':archive['id'],'mode':'all'})
+    assert rejected.status_code==422 and '浏览器对象归档' in rejected.json()['detail'],rejected.text
+    browser_url=f"/api/v1/projects/{project['id']}/browser-archive"
+    plan_res=client.post(browser_url,headers=headers)
+    assert plan_res.status_code==200,plan_res.text
+    plan=plan_res.json()
+    assert len(plan['files'])==2
+    files={}
+    for entry in plan['files']:
+        asset=client.get(f"{browser_url}/{plan['id']}/objects/{entry['remote_id']}",headers=headers)
+        assert asset.status_code==200,asset.text
+        files[entry['remote_id']]=hashlib.sha256(asset.content).hexdigest()
+        assert files[entry['remote_id']]==entry['sha256']
+    queued=client.post(browser_url+'/confirm',headers=headers,json={'plan_id':plan['id'],'files':files,'confirm':True})
+    assert queued.status_code==202,queued.text
+    jobs.execute(queued.json()['id'])
+    result=client.get('/api/v1/jobs/'+queued.json()['id'],headers=headers).json()
+    assert result['result']['status']=='completed',result
     assert {bucket for bucket,key in deleted}=={'first-bucket','second-bucket'} and not remote
+    assert storage.local_path(path).is_file()
 
 
 def test_media_ignored_or_failed_falls_back_to_authenticated_server_crop(configured,monkeypatch):

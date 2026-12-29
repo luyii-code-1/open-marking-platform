@@ -595,12 +595,30 @@ def _place(template, proposed, figures, *, compact=False):
         *[item for item in template.get('print_notes', []) if item['page'] <= template['sides'] and item.get('overlay') is False],
         *[item for item in template.get('forbidden_regions', []) if item['page'] <= template['sides']],
     ]
-    position = _place_choices([q for q, _ in proposed if q['type'] != 'subjective'], slots, panel_width, obstacles=obstacles)
+    choices = [q for q, _ in proposed if q['type'] != 'subjective']
+    position = _place_choices(choices, slots, panel_width, obstacles=obstacles)
     if position is None:
         return False
     slot, y = position
+    template['objective_groups'] = []
+    template['questions'] = choices
     from .objective_groups import ensure_objective_groups
     ensure_objective_groups(template, repack=False)
+    for grp in template.get('objective_groups', []):
+        if round(float(grp.get('y', 0)) + float(grp.get('height', 0)), 3) > _BOTTOM:
+            return False
+    if template.get('objective_groups'):
+        last_grp = template['objective_groups'][-1]
+        last_page = int(last_grp.get('page', 1) or 1)
+        last_panel = int(last_grp.get('panel', 0) or 0)
+        grp_bottom = round(float(last_grp.get('y', 0)) + float(last_grp.get('height', 0)), 3)
+        last_slot = (last_page - 1) * count + last_panel
+        if 0 <= last_slot < len(slots) and (last_slot > slot or (last_slot == slot and grp_bottom + 2 > y)):
+            slot, y = last_slot, grp_bottom + 2
+            if y >= _BOTTOM:
+                slot += 1
+                if slot < len(slots):
+                    y = slots[slot][2]
 
     for question, spec in ((q, spec) for q, spec in proposed if q['type'] == 'subjective'):
         if 'subitems' in spec:
@@ -731,6 +749,7 @@ def build_paper_draft(template, spec, *, figures=None):
     for size, sides, columns in dict.fromkeys([preferred, *fallback]):
         for compact in compact_sequence:
             draft = {**template, 'paper': size, 'sides': sides, 'sheet_columns': columns,
+                     'objective_groups': [], 'questions': [],
                      'print_notes': deepcopy(spec.get('print_notes', [])),
                      'forbidden_regions': deepcopy(spec.get('forbidden_regions', [])),
                      'uniform_subjective': not statistics,

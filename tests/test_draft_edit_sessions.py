@@ -64,7 +64,7 @@ def test_external_edit_follows_manual_versions_and_keeps_credentials_scoped(tmp_
         manifest = client.get(url.removesuffix('/draft'), headers=token).raise_for_status().json()
         assert 'template' not in manifest
         assert {item['id'] for item in manifest['operations']} == {
-            'status', 'draft', 'save_draft', 'answers', 'save_answers', 'progress',
+            'status', 'draft', 'save_draft', 'reflow', 'answers', 'save_answers', 'progress',
         }
         assert client.get(url, headers=source_token).status_code == 401
         assert client.get('/api/v1/templates', headers=token).status_code == 401

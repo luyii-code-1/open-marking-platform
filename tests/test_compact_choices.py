@@ -35,8 +35,10 @@ def test_new_brackets_use_gray_strip_for_faint_marks_and_ignore_printed_letters(
     for i,level in enumerate((255,192,128,64,0)):image[(h-34)*4:(h-29)*4,(62+i*8)*4:(68+i*8)*4]=level
     q=value['questions'][0]
     for label,x,y in paper.bubbles(q,q['regions'][0]):
-        if label in ('A','C'):cv2.rectangle(image,(round((x-2.6)*4),round((y-.9)*4)),(round((x+2.6)*4),round((y+.9)*4)),204,-1)
-    monkeypatch.setattr(omr,'align',lambda image,template:image)
+        # Gray strip calibration is clamped to [115, 175] (commit f3caa32), so 165 tests
+        # faint marks above the 135 default threshold yet inside the calibrated ceiling.
+        if label in ('A','C'):cv2.rectangle(image,(round((x-2.6)*4),round((y-.9)*4)),(round((x+2.6)*4),round((y+.9)*4)),165,-1)
+    monkeypatch.setattr(omr,'normalize_scan_with_osd',lambda image,template,side:(image,{}))
     _,_,selected=omr.recognize(image,value,'front')
     assert selected[q['id']]==['A','C']
 
@@ -155,7 +157,7 @@ def test_bitonal_single_choice_does_not_guess_between_weak_marks(monkeypatch):
     width, height = paper.dimensions(value)
     image = np.full((height * 4, width * 4), 255, np.uint8)
     image[18:55, 18:55] = 0
-    monkeypatch.setattr(omr, 'align', lambda page, template: page)
+    monkeypatch.setattr(omr, 'normalize_scan_with_osd', lambda page, template, side: (page, {}))
     positions = {label: (round(x * 4), round(y * 4))
                  for label, x, y in paper.bubbles(question, question['regions'][0])}
 
@@ -165,10 +167,12 @@ def test_bitonal_single_choice_does_not_guess_between_weak_marks(monkeypatch):
 
     paint('A', 5, 2)
     assert omr.recognize(image, value, 'front')[2][question['id']] == ['A']
-    # Intermediate gray throughout the source disables the bitonal fallback.
+    # Intermediate gray disables the bitonal fallback; grayscale partial-stroke recovery
+    # (commit 54b9d14) still recovers the single clear partial mark.
     grayscale = image.copy()
     grayscale[:25, :200] = 210
-    assert omr.recognize(grayscale, value, 'front')[2][question['id']] == []
+    assert not omr._bitonal_image(grayscale)
+    assert omr.recognize(grayscale, value, 'front')[2][question['id']] == ['A']
     paint('B', 5, 2)
     assert omr.recognize(image, value, 'front')[2][question['id']] == []
     paint('A', 9, 3)

@@ -20,8 +20,12 @@ def test_only_system_admin_can_manage_oauth_grants_and_no_credentials_are_disclo
         assert client.get(SETTINGS, headers=manager_browser).status_code == 403
         assert client.put(SETTINGS + '/scopes/assistant:management', headers=manager_browser,
                           json={'enabled': False}).status_code == 403
+        assert _decide_device(client, manager_browser, _begin_device(client, 'management')).status_code == 403
 
-        session, catalog, access = _assistant(client, manager_browser, 'management')
+        operator = {'username': 'oauth-operator', 'name': '管理管理员', 'role': 'admin', 'password': 'operator-password'}
+        client.post('/api/v1/users', headers=admin, json=operator).raise_for_status()
+        operator_browser = _auth(client.post('/api/v1/auth/login', json=operator).raise_for_status().json()['token'])
+        session, catalog, access = _assistant(client, operator_browser, 'management')
         response = client.get(SETTINGS, headers=admin).raise_for_status()
         assert 'no-store' in response.headers['Cache-Control']
         assert session['token'] not in response.text
@@ -29,7 +33,8 @@ def test_only_system_admin_can_manage_oauth_grants_and_no_credentials_are_disclo
         grant, = response.json()['grants']
         assert set(grant) == {'id', 'scope', 'owner_name', 'owner_username', 'issued_at', 'expires_at'}
         assert grant['id'] == session['id']
-        assert grant['owner_name'] == manager['name']
+        assert grant['owner_name'] == operator['name']
+        assert grant['owner_username'] == operator['username']
         assert grant['issued_at'] < grant['expires_at']
         assert client.get(SETTINGS, headers=access).status_code == 401
 
@@ -84,19 +89,19 @@ def test_role_reassignment_does_not_restore_prior_oauth_grants(tmp_path, monkeyp
     monkeypatch.setattr(db, 'ROOT', tmp_path)
     with TestClient(app) as client:
         admin = setup(client)
-        manager = {'username': 'oauth-role-change', 'name': '管理教师', 'role': 'manager', 'password': 'manager-password'}
-        manager_id = client.post('/api/v1/users', headers=admin, json=manager).raise_for_status().json()['id']
-        browser = _auth(client.post('/api/v1/auth/login', json=manager).raise_for_status().json()['token'])
+        operator = {'username': 'oauth-role-change', 'name': '管理管理员', 'role': 'admin', 'password': 'operator-password'}
+        operator_id = client.post('/api/v1/users', headers=admin, json=operator).raise_for_status().json()['id']
+        browser = _auth(client.post('/api/v1/auth/login', json=operator).raise_for_status().json()['token'])
         _, catalog, access = _assistant(client, browser, 'management')
         approved = _begin_device(client, 'management')
         _decide_device(client, browser, approved).raise_for_status()
 
-        person = '/api/v1/users/' + manager_id
+        person = '/api/v1/users/' + operator_id
         client.put(person, headers=admin, json={'name': '新显示名'}).raise_for_status()
         assert client.get(catalog, headers=access).is_success
         client.post('/api/v1/users/batch-role', headers=admin,
-                    json={'user_ids': [manager_id], 'role': 'teacher'}).raise_for_status()
-        client.put(person, headers=admin, json={'role': 'manager'}).raise_for_status()
-        assert client.get('/api/v1/auth/me', headers=browser).raise_for_status().json()['role'] == 'manager'
+                    json={'user_ids': [operator_id], 'role': 'teacher'}).raise_for_status()
+        client.put(person, headers=admin, json={'role': 'admin'}).raise_for_status()
+        assert client.get('/api/v1/auth/me', headers=browser).raise_for_status().json()['role'] == 'admin'
         assert client.get(catalog, headers=access).status_code == 401
         assert _token(client, approved).json()['error'] == 'access_denied'

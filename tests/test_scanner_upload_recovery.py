@@ -134,7 +134,12 @@ def test_ros_admission_keeps_only_remote_jpeg_and_delivers_masked_crop(scan, mon
         assert crop.getpixel((5, 6)) == (255, 255, 255)
         assert crop.getpixel((4, 6)) == (0, 0, 0)
     assert review_images.proxy_for([row], 0, direct['key']).body == rendered
-    assert review_images.manifest_for('direct', [row], '/tasks/test') == delivered
+    refreshed = review_images.manifest_for('direct', [row], '/tasks/test')
+    assert {k: v for k, v in refreshed.items() if k != 'pages'} == {k: v for k, v in delivered.items() if k != 'pages'}
+    assert len(refreshed['pages']) == len(delivered['pages'])
+    for r_page, d_page in zip(refreshed['pages'], delivered['pages']):
+        assert {k: v for k, v in r_page.items() if k != 'expires_in'} == {k: v for k, v in d_page.items() if k != 'expires_in'}
+        assert 1 <= r_page['expires_in'] <= d_page['expires_in']
     monkeypatch.setattr(ros_review_images, 'time', SimpleNamespace(time=lambda: cached['expires_at'] + 1))
     ros_review_images.sweep()
     assert cached['key'] not in scan.store.blobs

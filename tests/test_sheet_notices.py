@@ -81,7 +81,7 @@ def test_header_square_cells_and_manual_forbidden_regions(monkeypatch):
     monkeypatch.setattr(canvas.Canvas,'rect',capture)
     from reportlab.lib.units import mm
     paper.pdf(definition)
-    assert any(abs(x-16*mm)<.01 and abs(y-(297-54)*mm)<.01 and width==height==4*mm for x,y,width,height in rectangles)
+    assert any(abs(x-15*mm)<.01 and abs(y-(297-94)*mm)<.01 and abs(width-60*mm)<.01 and abs(height-59*mm)<.01 for x,y,width,height in rectangles)
     geometry=sheet_style.header_geometry(definition)
     assert geometry['top']==35 and geometry['bottom']==94 and geometry['notice_left']==sheet_notices.geometry(definition)[0]
     assert paper.forbidden_regions(definition,1)==paper.forbidden_regions(definition,2)==[]

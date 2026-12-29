@@ -136,7 +136,8 @@ def _restore_files(root,source,db):
                         and (not opt_expected or entry.get('sha256') == opt_expected)
                         for entry in archived.get(opt_rel,())
                     )
-                    if has_source or has_archive:suffixes.append(opt)
+                    opt_key = (batch_projects.get(body.get('batch_id')), opt_rel)
+                    if has_source or has_archive or opt_key in purged or opt_key in in_flight:suffixes.append(opt)
             elif kind=='assets':
                 suffixes=('.png',)
             else:

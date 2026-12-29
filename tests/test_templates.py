@@ -174,7 +174,8 @@ def test_default_group_library_snapshot_new_ids_and_used_group_publish_guard(tmp
         token=client.post('/api/v1/auth/login',json={'username':'teacher','password':'teacher-password'}).json()['token']
         restricted={'Authorization':'Bearer '+token}
         assert client.get('/api/v1/template-library',headers=restricted).status_code==403
-        assert client.post('/api/v1/templates/preview',json=source,headers=restricted).status_code==200
+        if shutil.which('pdftocairo') or shutil.which('pdftoppm'):
+            assert client.post('/api/v1/templates/preview',json=source,headers=restricted).status_code==200
 
 
 def test_template_check_catches_scoring_and_layout_errors_before_publication(tmp_path,monkeypatch):

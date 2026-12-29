@@ -106,23 +106,33 @@ def test_home_ai_respects_teacher_portal_role_expiry_and_proposal_owner(tmp_path
         client.post('/api/v1/users', headers=browser, json=teacher).raise_for_status()
         teacher_browser = _auth(client.post('/api/v1/auth/login', json=teacher).raise_for_status().json()['token'])
         assert _decide_device(client, teacher_browser, _begin_device(client, 'management')).status_code == 403
+        assert _decide_device(client, teacher_browser, _begin_device(client, 'teaching')).status_code == 403
+        manager = {'username': 'ai-manager', 'name': '管理教师', 'role': 'manager', 'password': 'manager-password'}
+        client.post('/api/v1/users', headers=browser, json=manager).raise_for_status()
+        manager_browser = _auth(client.post('/api/v1/auth/login', json=manager).raise_for_status().json()['token'])
+        assert _decide_device(client, manager_browser, _begin_device(client, 'management')).status_code == 403
+        assert _decide_device(client, manager_browser, _begin_device(client, 'teaching')).status_code == 403
+
+        second_admin = {'username': 'ai-admin-2', 'name': '第二管理员', 'role': 'admin', 'password': 'admin2-password'}
+        client.post('/api/v1/users', headers=browser, json=second_admin).raise_for_status()
+        second_browser = _auth(client.post('/api/v1/auth/login', json=second_admin).raise_for_status().json()['token'])
 
         credential, url, temporary = _assistant(client, browser, 'teaching')
-        _, teacher_url, teacher_temporary = _assistant(client, teacher_browser, 'teaching')
+        _, second_url, second_temporary = _assistant(client, second_browser, 'teaching')
         action = {'action': 'query', 'arguments': {}}
         assert client.post(ACTION_URL, headers=temporary, json=action).raise_for_status().json() == {'role': 'teacher'}
         invalid = client.post(ACTION_URL, headers=temporary, json={**action, 'method': 'DO_NOT_ECHO'})
         assert invalid.status_code == 422 and 'DO_NOT_ECHO' not in invalid.text
         assert client.post(ACTION_URL, headers=temporary, json={**action, 'arguments': {'text': '长' * 4100}}).status_code == 422
-        assert client.get(teacher_url, headers=teacher_temporary).is_success
+        assert client.get(second_url, headers=second_temporary).is_success
 
         decision = f"/api/v1/assistant-sessions/{credential['id']}/proposals/{uuid4()}"
         assert client.post(decision, headers=temporary, json={'decision': 'approve'}).status_code == 401
-        assert client.post(decision, headers=teacher_browser, json={'decision': 'approve'}).status_code == 404
+        assert client.post(decision, headers=second_browser, json={'decision': 'approve'}).status_code == 404
 
         with db.connect() as connection:
-            connection.execute('UPDATE users SET role=? WHERE username=?', ('manager', teacher['username']))
-        assert client.get(teacher_url, headers=teacher_temporary).status_code == 401
+            connection.execute('UPDATE users SET role=? WHERE username=?', ('manager', second_admin['username']))
+        assert client.get(second_url, headers=second_temporary).status_code == 401
         monkeypatch.setattr(home_ai, 'time', lambda: credential['expires_at'] + 1)
         assert client.get(url, headers=temporary).status_code == 401
         assert client.post(decision, headers=browser, json={'decision': 'approve'}).status_code == 409

@@ -222,14 +222,14 @@ def test_teacher_answer_sheet_permissions_sources_archive_and_lifecycle(tmp_path
         assert [p['id'] for p in meta['pages']] == [p_front['id'], p_back['id']]
         assert p_wrong_batch['id'] not in [p['id'] for p in meta['pages']]
 
-        # Front original PNG & Back original JPEG
+        # Front normalized PNG (preferred over original) & Back original JPEG
         r_img_f = client.get(meta['pages'][0]['image_url'], headers=math_h)
         assert r_img_f.status_code == 200
         assert r_img_f.headers['content-type'] == 'image/png'
-        assert r_img_f.headers['x-omp-sheet-source'] == 'original_scan'
+        assert r_img_f.headers['x-omp-sheet-source'] == 'normalized_sheet'
         assert r_img_f.headers['x-content-type-options'] == 'nosniff'
         assert r_img_f.headers['cache-control'] == 'private, no-store'
-        assert r_img_f.content == png_front
+        assert r_img_f.content == png_norm
 
         r_img_b = client.get(meta['pages'][1]['image_url'], headers=math_h)
         assert r_img_b.status_code == 200
@@ -305,7 +305,7 @@ def test_teacher_answer_sheet_permissions_sources_archive_and_lifecycle(tmp_path
             }]})
             db.put(conn, 'groups', {**grp_math, 'result_snapshot_id': snapshot['id']})
             db.put(conn, 'students', {**stu_a1, 'class_id': cls_b['id']})
-        assert client.get(cached_img_url, headers=math_h).content == png_front
+        assert client.get(cached_img_url, headers=math_h).content == png_norm
         assert client.get(live_url, headers=math_h).status_code == 403
         with db.connect() as conn:
             db.put(conn, 'students', stu_a1)
@@ -316,10 +316,10 @@ def test_teacher_answer_sheet_permissions_sources_archive_and_lifecycle(tmp_path
             grp_now['frozen'] = False
             db.put(conn, 'groups', grp_now)
         r_unpub_get = client.get(cached_img_url, headers=math_h)
-        assert r_unpub_get.status_code == 200 and r_unpub_get.content == png_front
+        assert r_unpub_get.status_code == 200 and r_unpub_get.content == png_norm
         assert 'no-store' in r_unpub_get.headers.get('cache-control', '')
         r_unpub_range = client.get(cached_img_url, headers={**math_h, 'Range': 'bytes=0-15'})
-        assert r_unpub_range.status_code == 206 and r_unpub_range.content == png_front[:16]
+        assert r_unpub_range.status_code == 206 and r_unpub_range.content == png_norm[:16]
         assert 'no-store' in r_unpub_range.headers.get('cache-control', '')
 
         # 13. Restore published, then revoke teaching -> 403 on metadata, direct GET, and Range

@@ -603,57 +603,75 @@ def normalize_v4_scan(image: np.ndarray, template: dict, expected_side: str | No
     width_mm, height_mm = dimensions(template)
     aspect = iw / float(ih)
 
-    # 1. Explicit physical aspect-ratio guard to catch A4-on-A3 / A3-on-A4 misprints
-    if paper == 'A4' and aspect > 1.12:
-        raise ValueError(
-            '检测到扫描件为横向大尺寸（疑似将 A4 双面错印成 A3 单面或双页拼版），与当前题卡「A4」不符，请检查打印设置后重新打印'
-        )
-    if paper == 'A3' and aspect < 0.88:
-        raise ValueError(
-            '检测到扫描件为竖向小尺寸（疑似将 A3 题卡缩印或错印为 A4），与当前题卡「A3」不符，请检查打印设置后重新打印'
-        )
-
     expected_fids = fiducials_mm(template)
     bitonal = _bitonal_image(gray)
     out_size = (int(width_mm * 4), int(height_mm * 4))
 
-    # 2. Try upright (0 deg) and inverted (180 deg) multi-point RANSAC alignment (with relaxed fallback on partial occlusion)
-    blobs_0 = _extract_fiducial_blobs(gray, width_mm, height_mm)
-    H_0, status_0 = _match_fiducials_ransac(blobs_0, expected_fids, width_mm, height_mm, iw, ih)
-    if H_0 is None:
-        blobs_0_rel = _extract_fiducial_blobs(gray, width_mm, height_mm, relaxed=True)
-        if len(blobs_0_rel) > len(blobs_0):
-            blobs_0 = blobs_0_rel
-        H_0, status_0 = _match_fiducials_ransac(blobs_0, expected_fids, width_mm, height_mm, iw, ih)
+    def _try_align(candidate_img: np.ndarray):
+        cand_gray = _to_gray(candidate_img)
+        ch, cw = cand_gray.shape[:2]
+        blobs = _extract_fiducial_blobs(cand_gray, width_mm, height_mm)
+        H, status = _match_fiducials_ransac(blobs, expected_fids, width_mm, height_mm, cw, ch)
+        if H is None:
+            blobs_rel = _extract_fiducial_blobs(cand_gray, width_mm, height_mm, relaxed=True)
+            if len(blobs_rel) > len(blobs):
+                blobs = blobs_rel
+            H, status = _match_fiducials_ransac(blobs, expected_fids, width_mm, height_mm, cw, ch)
+        if H is None:
+            return None, None, None, None, len(blobs)
+        norm = _warp_antialiased(candidate_img, H, out_size, bitonal=bitonal)
+        code = _decode_code_bars(_to_gray(norm), template)
+        return norm, code, status, H, len(blobs)
 
     best_norm = None
     best_code = None
     best_status = None
     best_H = None
     rotated_180 = False
+    rotation_deg = 0
+    candidate_blobs = 0
 
-    if H_0 is not None:
-        norm_0 = _warp_antialiased(image, H_0, out_size, bitonal=bitonal)
-        code_0 = _decode_code_bars(_to_gray(norm_0), template)
-        best_norm, best_code, best_status, best_H, rotated_180 = norm_0, code_0, status_0, H_0, False
+    # 1. Physical aspect-ratio guard to catch A4-on-A3 / A3-on-A4 misprints while allowing
+    #    90°/270° sideways feeds when CRC-verified V4 optical code confirms matching paper size.
+    aspect_mismatch_err = None
+    if paper == 'A4' and aspect > 1.12:
+        aspect_mismatch_err = (
+            '检测到扫描件为横向大尺寸（疑似将 A4 双面错印成 A3 单面或双页拼版），与当前题卡「A4」不符，请检查打印设置后重新打印'
+        )
+    elif paper == 'A3' and aspect < 0.88:
+        aspect_mismatch_err = (
+            '检测到扫描件为竖向小尺寸（疑似将 A3 题卡缩印或错印为 A4），与当前题卡「A3」不符，请检查打印设置后重新打印'
+        )
 
-    if best_code is None or not best_code['crc_ok']:
-        img_180 = cv2.rotate(image, cv2.ROTATE_180)
-        gray_180 = _to_gray(img_180)
-        blobs_180 = _extract_fiducial_blobs(gray_180, width_mm, height_mm)
-        H_180, status_180 = _match_fiducials_ransac(blobs_180, expected_fids, width_mm, height_mm, iw, ih)
-        if H_180 is None:
-            blobs_180 = _extract_fiducial_blobs(gray_180, width_mm, height_mm, relaxed=True)
-            H_180, status_180 = _match_fiducials_ransac(blobs_180, expected_fids, width_mm, height_mm, iw, ih)
-        if H_180 is not None:
-            norm_180 = _warp_antialiased(img_180, H_180, out_size, bitonal=bitonal)
-            code_180 = _decode_code_bars(_to_gray(norm_180), template)
-            if code_180['crc_ok'] or best_norm is None or len(status_180) > len(best_status or {}):
-                best_norm, best_code, best_status, best_H, rotated_180 = norm_180, code_180, status_180, H_180, True
+    if aspect_mismatch_err is not None:
+        for deg, rot_code in ((90, cv2.ROTATE_90_CLOCKWISE), (270, cv2.ROTATE_90_COUNTERCLOCKWISE)):
+            norm_r, code_r, status_r, H_r, _ = _try_align(cv2.rotate(image, rot_code))
+            if (
+                norm_r is not None
+                and code_r is not None
+                and code_r['crc_ok']
+                and code_r['decoded'] is not None
+                and code_r['decoded']['paper'] == paper
+            ):
+                best_norm, best_code, best_status, best_H, rotation_deg = norm_r, code_r, status_r, H_r, deg
+                break
+        if best_norm is None:
+            raise ValueError(aspect_mismatch_err)
+    else:
+        # 2. Try upright (0 deg) and inverted (180 deg) multi-point RANSAC alignment (with relaxed fallback on partial occlusion)
+        norm_0, code_0, status_0, H_0, candidate_blobs = _try_align(image)
+        if H_0 is not None:
+            best_norm, best_code, best_status, best_H, rotated_180, rotation_deg = norm_0, code_0, status_0, H_0, False, 0
+
+        if best_code is None or not best_code['crc_ok']:
+            norm_180, code_180, status_180, H_180, _ = _try_align(cv2.rotate(image, cv2.ROTATE_180))
+            if H_180 is not None:
+                if code_180['crc_ok'] or best_norm is None or len(status_180) > len(best_status or {}):
+                    best_norm, best_code, best_status, best_H, rotated_180, rotation_deg = norm_180, code_180, status_180, H_180, True, 180
 
     if best_norm is None or best_H is None or best_status is None:
         raise ValueError(
-            f'未能识别足够的 V4 定位标记（需至少命中 4 个定位点，当前检出候选 {len(blobs_0)} 个）。请确认使用的是新版 V4 题卡且纸张未严重折损'
+            f'未能识别足够的 V4 定位标记（需至少命中 4 个定位点，当前检出候选 {candidate_blobs} 个）。请确认使用的是新版 V4 题卡且纸张未严重折损'
         )
 
     # 3. Validate decoded 20-bit optical code (paper, sides, side, template fingerprint)

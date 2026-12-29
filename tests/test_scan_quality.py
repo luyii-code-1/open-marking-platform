@@ -10,8 +10,8 @@ from server.main import app
 from server.scan_quality import parse
 
 
-def report():
-    return {'issues': ['blur'], 'dpi': 300, 'sharpness': 12.5, 'corners': 4,
+def report(issues=('blur',)):
+    return {'issues': list(issues), 'dpi': 300, 'sharpness': 12.5, 'corners': 4,
             'options': {'checkQr': True, 'checkCorners': True, 'checkSharpness': True, 'minDpi': 150, 'minSharpness': 35}}
 
 
@@ -41,37 +41,54 @@ def test_quality_evidence_freezes_until_admin_review_and_preserves_idempotency(t
             db.put(connection,'groups',{**group,'template_id':template['id']})
             batch = db.put(connection, 'scan-batches', {'group_id': group['id'], 'template_id': template['id'], 'status': 'front'})
         monkeypatch.setattr(paper, 'decode', lambda data,template=None: (None, paper.code(template, 'front')))
+        blur_report = report(['blur'])
+        fatal_report = report(['missing_markers'])
+        blur_capture = str(uuid4())
         capture = str(uuid4())
         url = f"/api/v1/scan-batches/{batch['id']}"
-        data = {'capture_id': capture, 'side': 'front', 'sequence': '1', 'quality_report': json.dumps(report())}
-        def upload(form=data):
+        def upload(form):
             return client.post(url + '/pages', data=form, files={'file': ('page.png', output.getvalue(), 'image/png')}, headers=headers)
+        data = {'capture_id': capture, 'side': 'front', 'sequence': '1', 'quality_report': json.dumps(fatal_report)}
         rejected = upload({**data, 'quality_report': 'null'})
         assert rejected.status_code == 422 and not (tmp_path / 'pages' / (capture + '.image')).exists()
         with monkeypatch.context() as patch:
             def unavailable(*args,**kwargs):raise RuntimeError('injected job registration failure')
             patch.setattr(jobs,'create_job',unavailable)
-            with pytest.raises(RuntimeError,match='job registration failure'):upload()
+            with pytest.raises(RuntimeError,match='job registration failure'):upload(data)
         with db.connect() as connection:
             assert db.get(connection,capture,'pages') is None and not db.objects(connection,'exceptions')
         assert not (tmp_path/'pages'/(capture+'.image')).exists()
-        response = upload()
+        # Non-fatal blur records a scanner exception without freezing the batch.
+        blur_response = upload({'capture_id': blur_capture, 'side': 'front', 'sequence': '2', 'quality_report': json.dumps(blur_report)})
+        assert blur_response.status_code == 200 and blur_response.json()['quality_review_required'] is True
+        assert blur_response.json()['scanner_quality'] == blur_report
+        assert client.get(url, headers=headers).json()['status'] == 'front'
+        blur_exceptions = client.get('/api/v1/exceptions', params={'group_id': group['id']}, headers=headers).json()
+        assert len(blur_exceptions) == 1 and blur_exceptions[0]['source'] == 'scanner'
+        assert blur_exceptions[0]['evidence'] == blur_report
+        blur_exception = blur_exceptions[0]
+        # Fatal quality key freezes the batch until admin resolves the exception.
+        response = upload(data)
         assert response.status_code == 200 and response.json()['quality_review_required'] is True
-        assert response.json()['scanner_quality'] == report()
-        assert upload().status_code == 200
+        assert response.json()['scanner_quality'] == fatal_report
+        assert upload(data).status_code == 200
         with db.connect() as connection:
-            tasks=[j for j in db.objects(connection,'jobs') if j['kind']=='process-page']
-            assert len(tasks)==1 and tasks[0]['payload']['page_id']==capture
+            tasks=[j for j in db.objects(connection,'jobs') if j['kind']=='process-page' and j['payload']['page_id']==capture]
+            assert len(tasks)==1
         assert client.get(url, headers=headers).json()['status'] == 'frozen'
         exceptions = client.get('/api/v1/exceptions', params={'group_id': group['id']}, headers=headers).json()
-        assert len(exceptions) == 1 and exceptions[0]['source'] == 'scanner'
-        assert exceptions[0]['evidence'] == report()
+        fatal_exception = next(item for item in exceptions if item['page_id'] == capture)
+        assert len(exceptions) == 2 and fatal_exception['source'] == 'scanner'
+        assert fatal_exception['evidence'] == fatal_report
         assert client.post(url + '/resume', json={'reason': '继续扫描'}, headers=headers).status_code == 409
-        resolved = client.post(f"/api/v1/exceptions/{exceptions[0]['id']}/resolve", json={'resolution': '核对整页及原图，可用于阅卷'}, headers=headers)
+        resolved = client.post(f"/api/v1/exceptions/{fatal_exception['id']}/resolve", json={'resolution': '核对整页及原图，可用于阅卷'}, headers=headers)
         assert resolved.status_code == 200
+        assert client.post(url + '/resume', json={'reason': '仅解除致命异常'}, headers=headers).status_code == 409
+        assert client.post(f"/api/v1/exceptions/{blur_exception['id']}/resolve", json={'resolution': '核对模糊原图，可用于阅卷'}, headers=headers).status_code == 200
         assert client.post(url + '/resume', json={'reason': '质量已核查'}, headers=headers).status_code == 200
-        page = client.get(url + '/pages', headers=headers).json()[0]
-        assert page['scanner_quality'] == report()
+        pages = {p['id']: p for p in client.get(url + '/pages', headers=headers).json()}
+        assert pages[blur_capture]['scanner_quality'] == blur_report
+        assert pages[capture]['scanner_quality'] == fatal_report
         assert (tmp_path / 'pages' / (capture + '.image')).read_bytes() == output.getvalue()
 
 
@@ -94,11 +111,14 @@ def test_explicit_cloud_review_accepts_multiple_faces_and_preserves_block(tmp_pa
         url = f"/api/v1/scan-batches/{batch['id']}"
         front, back, duplicate = (str(uuid4()) for _ in range(3))
 
-        def upload(capture_id, side, pending=True):
-            return client.post(url + '/pages', data={'capture_id': capture_id, 'side': side, 'sequence': '1',
-                'pending_review': str(pending).lower()}, files={'file': ('page.png', image.getvalue(), 'image/png')})
+        def upload(capture_id, side, pending=True, quality=None):
+            form = {'capture_id': capture_id, 'side': side, 'sequence': '1',
+                    'pending_review': str(pending).lower()}
+            if quality is not None:
+                form['quality_report'] = json.dumps(quality)
+            return client.post(url + '/pages', data=form, files={'file': ('page.png', image.getvalue(), 'image/png')})
 
-        assert upload(front, 'front').raise_for_status().json()['quality_review_required'] is True
+        assert upload(front, 'front', quality=report(['missing_markers'])).raise_for_status().json()['quality_review_required'] is True
         assert upload(back, 'back', pending=False).status_code == 409
         assert upload(back, 'back').raise_for_status().json()['quality_review_required'] is True
         assert upload(duplicate, 'front').raise_for_status().json()['status'] == 'quarantined'
@@ -107,7 +127,9 @@ def test_explicit_cloud_review_accepts_multiple_faces_and_preserves_block(tmp_pa
         assert len(pages) == 3 and all(page['cloud_review_pending'] for page in pages)
         assert all((tmp_path / 'pages' / (page['id'] + '.image')).read_bytes() == image.getvalue() for page in pages)
         exceptions = client.get('/api/v1/exceptions', params={'group_id': group['id']}).raise_for_status().json()
-        assert len(exceptions) == 3 and all(item['source'] == 'scanner' for item in exceptions)
+        scanner_exceptions = [item for item in exceptions if item['source'] == 'scanner']
+        identity_exceptions = [item for item in exceptions if item['source'] == 'scan_identity']
+        assert len(scanner_exceptions) == 3 and len(identity_exceptions) == 1 and len(exceptions) == 4
         assert client.post(url + '/resume', json={'reason': '尝试继续'}).status_code == 409
         assert client.post(url + '/pair').status_code == 409
         with db.connect() as connection:

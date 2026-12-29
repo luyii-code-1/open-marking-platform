@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 from server import db
 from server.main import app
 from test_home_ai_proposals import open_assistant
+from test_home_ai_sessions import _begin_device, _decide_device
 from test_templates import setup
 
 
@@ -12,9 +13,15 @@ def test_home_ai_queries_are_scoped_and_do_not_prepare_allocations(tmp_path, mon
     monkeypatch.setattr(db, 'ROOT', tmp_path)
     with TestClient(app) as client:
         admin = setup(client)
-        teacher = {'username': 'home-ai-teacher', 'password': 'teacher-password', 'name': '阅卷教师', 'role': 'teacher'}
-        reviewer = client.post('/api/v1/users', headers=admin, json=teacher).raise_for_status().json()
-        teacher_token = client.post('/api/v1/auth/login', json=teacher).raise_for_status().json()['token']
+        regular_teacher = {'username': 'home-ai-teacher', 'password': 'teacher-password', 'name': '普通教师', 'role': 'teacher'}
+        client.post('/api/v1/users', headers=admin, json=regular_teacher).raise_for_status()
+        teacher_token = client.post('/api/v1/auth/login', json=regular_teacher).raise_for_status().json()['token']
+        teacher_headers = {'Authorization': 'Bearer ' + teacher_token}
+        assert _decide_device(client, teacher_headers, _begin_device(client, 'teaching')).status_code == 403
+        assert _decide_device(client, teacher_headers, _begin_device(client, 'management')).status_code == 403
+        reviewer_account = {'username': 'home-ai-reviewer', 'password': 'reviewer-password', 'name': '阅卷管理员', 'role': 'admin'}
+        reviewer = client.post('/api/v1/users', headers=admin, json=reviewer_account).raise_for_status().json()
+        reviewer_token = client.post('/api/v1/auth/login', json=reviewer_account).raise_for_status().json()['token']
         with db.connect() as connection:
             own, other = [db.put(connection, 'projects', {'name': name, 'category': 'exam'})
                           for name in ('本人考试', '无关考试')]
@@ -29,7 +36,7 @@ def test_home_ai_queries_are_scoped_and_do_not_prepare_allocations(tmp_path, mon
                              'user_id': identifier, 'status': 'claimed'}) for identifier in (reviewer['id'], str(uuid4()))]
 
         _, management, manager_ai = open_assistant(client, admin, 'management')
-        _, teaching, teacher_ai = open_assistant(client, {'Authorization': 'Bearer ' + teacher_token}, 'teaching')
+        _, teaching, teacher_ai = open_assistant(client, {'Authorization': 'Bearer ' + reviewer_token}, 'teaching')
 
         def read(path, headers, action, **arguments):
             return client.post(path, headers=headers, json={'action': action, 'arguments': arguments})

@@ -21,6 +21,9 @@ def _context(db):
 
 def subject_selection_issue(db, group, student):
     subject = get(db, group.get('subject_id'), 'subjects') or {}
+    project = get(db, subject.get('project_id'), 'projects') or {}
+    if project.get('category') == 'statistics' or group.get('statistics_group'):
+        return None
     context = _context(db)
     tags = context['tags']
     tag = next((t for t in tags if t['id'] == subject.get('subject_tag_id')), None)
@@ -247,7 +250,9 @@ def check_submission(db, submission, actor=None):
             submission.pop('unmatched_student', None)
         prior = submission.pop('identity_previous_status', 'ready')
         if desired_status == HOLD_STATUS:
-            submission['status'] = (fresh.get('status', prior) if fresh else prior) if submission.get('student_id') else HOLD_STATUS
+            fresh_status = fresh.get('status') if fresh else None
+            resolved_status = fresh_status if fresh_status and fresh_status != HOLD_STATUS else prior
+            submission['status'] = resolved_status if submission.get('student_id') else HOLD_STATUS
     return submission
 
 

@@ -2,7 +2,7 @@ import json
 import unittest
 from uuid import uuid4
 from fastapi.testclient import TestClient
-from server import db
+from server import cache, db
 from server.dependencies import user
 from server.main import app
 import test_candidate_reassignment as fixtures
@@ -58,6 +58,7 @@ class ReviewMonitorTests(unittest.TestCase):
         self.assertEqual(data['summary']['changes'],1)
         with db.connect() as con:
             con.execute("UPDATE audit SET created='2020-01-01 00:00:00' WHERE action IN ('review.score','review.change')")
+        cache.close_cache()
         self.assertEqual(self.stats(1)['summary']['effective'],0)
         self.assertEqual(self.stats(0)['summary']['effective'],1)
         self.assertEqual(self.stats(1)['summary']['operations'],0)

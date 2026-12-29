@@ -4,7 +4,7 @@ from fastapi.testclient import TestClient
 
 from server import db
 from server.main import app
-from test_home_ai_sessions import _assistant
+from test_home_ai_sessions import _assistant, _begin_device, _decide_device
 from test_templates import setup
 
 
@@ -53,14 +53,16 @@ def test_assistant_teaching_can_only_propose_reports_for_own_task(tmp_path, monk
     with TestClient(app) as client:
         admin = setup(client)
 
-        def teacher(name):
-            account = {'username': name, 'password': 'teacher-password', 'name': name, 'role': 'teacher'}
+        def create_account(name, role):
+            account = {'username': name, 'password': 'account-password', 'name': name, 'role': role}
             person = client.post('/api/v1/users', headers=admin, json=account).raise_for_status().json()
             token = client.post('/api/v1/auth/login', json=account).raise_for_status().json()['token']
             return person['id'], {'Authorization': 'Bearer ' + token}
 
-        owner_id, owner = teacher('teacher-owner')
-        other_id, _ = teacher('teacher-other')
+        _, regular_teacher = create_account('teacher-denied', 'teacher')
+        assert _decide_device(client, regular_teacher, _begin_device(client, 'teaching')).status_code == 403
+        owner_id, owner = create_account('admin-owner', 'admin')
+        other_id, _ = create_account('teacher-other', 'teacher')
         with db.connect() as connection:
             group = db.put(connection, 'groups', {'name': '题卡'})
             question = {'id': str(uuid4()), 'number': 1, 'type': 'subjective'}

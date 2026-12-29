@@ -101,13 +101,13 @@ class IdentityAndLeaseTests(unittest.TestCase):
             keep = db.put(con, 'tasks', {**base, 'id': str(uuid4())})
             other = db.put(con, 'tasks', {**base, 'id': str(uuid4()), 'user_id': str(uuid4())})
             changed_window = db.put(con, 'tasks', {**base, 'id': str(uuid4()), 'claim_session': str(uuid4())})
-        result = release_claims({'claim_session': lease, 'keep_task_ids': [keep['id']]}, self.actor)
+        result = release_claims({'claim_session': lease, 'keep_task_ids': [keep['id']]}, None, self.actor)
         self.assertEqual(result['released_task_ids'], [blank['id']])
         with db.connect() as con:
             for task in [keep, other, changed_window]:
                 self.assertEqual(db.get(con, task['id'], 'tasks')['status'], 'claimed')
             self.assertEqual(db.get(con, self.task['id'], 'tasks')['status'], 'completed')
-        self.assertFalse(release_claims({'claim_session': lease, 'keep_task_ids': [keep['id']]}, self.actor)['released_task_ids'])
+        self.assertFalse(release_claims({'claim_session': lease, 'keep_task_ids': [keep['id']]}, None, self.actor)['released_task_ids'])
 
     def test_arrivals_invalidate_and_refresh_equal_and_free_allocations(self):
         with db.connect() as con:
@@ -143,7 +143,7 @@ class IdentityAndLeaseTests(unittest.TestCase):
             first = claim_in_transaction(con, {}, self.actor, body)
             self.assertEqual(first['submission_id'], new_sub['id'])
             self.assertIsNone(claim_in_transaction(con, {}, other, {**body, 'claim_session': str(uuid4())}))
-        release_claims({'claim_session': lease}, self.actor)
+        release_claims({'claim_session': lease}, None, self.actor)
         with db.connect() as con:
             claimed = claim_in_transaction(con, {}, other, {**body, 'claim_session': str(uuid4())})
             self.assertEqual(claimed['submission_id'], new_sub['id'])

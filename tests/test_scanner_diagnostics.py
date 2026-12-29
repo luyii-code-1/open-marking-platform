@@ -17,14 +17,19 @@ def test_diagnostic_logs_are_private_idempotent_and_bounded(tmp_path, monkeypatc
     monkeypatch.setattr(db, 'ROOT', tmp_path)
     with TestClient(app) as client:
         system, _ = initialize(client)
-        account = {'username': 'manager', 'name': '管理教师', 'role': 'manager', 'password': 'manager-long-password'}
-        manager = client.post('/api/v1/users', json=account, headers=system).raise_for_status().json()
-        session = client.post('/api/v1/auth/login', json={**account, 'portal': 'admin'}).raise_for_status().json()
+        manager_account = {'username': 'manager', 'name': '管理教师', 'role': 'manager', 'password': 'manager-long-password'}
+        client.post('/api/v1/users', json=manager_account, headers=system).raise_for_status()
+        assert client.post('/api/v1/auth/login', json={**manager_account, 'portal': 'admin'}).status_code == 403
+        manager_session = client.post('/api/v1/auth/login', json=manager_account).raise_for_status().json()
+        manager_headers = {'Authorization': 'Bearer ' + manager_session['token']}
+        operator_account = {'username': 'operator', 'name': '管理操作员', 'role': 'admin', 'password': 'operator-long-password'}
+        operator = client.post('/api/v1/users', json=operator_account, headers=system).raise_for_status().json()
+        session = client.post('/api/v1/auth/login', json={**operator_account, 'portal': 'admin'}).raise_for_status().json()
         owner = {'Authorization': 'Bearer ' + session['token']}
         key, device, _ = enroll(client, system)
         _, other, _ = enroll(client, system)
         with db.connect() as conn:
-            db.put(conn, 'scanner-devices', {**db.get(conn, device['id']), 'owner_id': manager['id']})
+            db.put(conn, 'scanner-devices', {**db.get(conn, device['id']), 'owner_id': operator['id']})
         scanner, _ = scanner_connect(client, key, device)
         ingest = '/api/v1/scanner/diagnostic-logs'
         timeline = f"/api/v1/scanner/devices/{device['id']}/diagnostic-logs"
@@ -41,10 +46,13 @@ def test_diagnostic_logs_are_private_idempotent_and_bounded(tmp_path, monkeypatc
         first, second = new_event(), new_event()
         expired = new_event(now - scanner_diagnostics.RETENTION_SECONDS - 1)
         assert client.post(ingest, json=batch(first)).status_code == 401
+        assert client.post(ingest, headers=manager_headers, json=batch(first)).status_code == 403
         assert client.post(ingest, headers=owner, json=batch(first)).status_code == 403
         assert client.post(ingest, headers=system, json=batch(first)).status_code == 403
         assert client.get(timeline, headers=scanner).status_code == 401
-        assert client.get(other_timeline, headers=owner).status_code == 403
+        assert client.get(timeline, headers=manager_headers).status_code == 403
+        assert client.get(other_timeline, headers=manager_headers).status_code == 403
+        assert client.get(other_timeline, headers=owner).json() == {'items': [], 'next_cursor': None}
         assert client.get(other_timeline, headers=system).json() == {'items': [], 'next_cursor': None}
         for bad in ({**first, 'reason': 'private-candidate-id-value'}, {**first, 'pages': True},
                     {**first, 'student': 'private-candidate-id-value'}):
@@ -86,6 +94,7 @@ def test_diagnostic_logs_are_private_idempotent_and_bounded(tmp_path, monkeypatc
             assert conn.execute('SELECT count(*) FROM scanner_diagnostic_logs').fetchone()[0] == 1
 
         status = f"/api/v1/scanner/devices/{device['id']}/revoke"
+        assert client.post(status, headers=manager_headers, json={'reason': '越权撤销'}).status_code == 403
         client.post(status, headers=owner, json={'reason': '更换设备'}).raise_for_status()
         assert client.post(ingest, headers=scanner, json=batch(new_event())).status_code == 403
         assert client.get(timeline, headers=owner).json()['items'][0]['id'] == records[0]['id']

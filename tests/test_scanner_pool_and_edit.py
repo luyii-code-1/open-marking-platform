@@ -9,8 +9,12 @@ def test_scanner_all_state_edit_and_unmarked_delete(tmp_path, monkeypatch):
     monkeypatch.setattr(db, 'ROOT', tmp_path)
     with TestClient(app) as client:
         headers, project, page, task, template, asset, content = seed(client, tmp_path)
+        page['linked_submission_id'] = task['submission_id']
         group_id = template['group_id']
         with db.connect() as conn:
+            pg_init = db.get(conn, page['id'])
+            pg_init['linked_submission_id'] = task['submission_id']
+            db.put(conn, 'pages', pg_init)
             group = db.get(conn, group_id)
             group['frozen'] = False
             db.put(conn, 'groups', group)
@@ -76,8 +80,12 @@ def test_scanner_all_state_edit_and_unmarked_delete(tmp_path, monkeypatch):
             group = db.get(conn, group_id)
             group['frozen'] = False
             db.put(conn, 'groups', group)
-            # Clear any seeded review_results so submission is unmarked
+            # Clear seeded review_results and completed tasks so submission is unmarked
             conn.execute('DELETE FROM review_results WHERE submission_id=?', (page['linked_submission_id'],))
+            conn.execute(
+                "DELETE FROM objects WHERE kind='tasks' AND json_extract(body,'$.submission_id')=?",
+                (page['linked_submission_id'],),
+            )
         del_res = client.post(
             f"/api/v1/scanner/groups/{group_id}/submissions/delete",
             headers=headers,

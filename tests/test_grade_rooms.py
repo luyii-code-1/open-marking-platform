@@ -22,6 +22,13 @@ def school(tmp_path,monkeypatch):
         cls=post('classes',{'name':'一班','grade_id':grade['id']});other_cls=post('classes',{'name':'二班','grade_id':other_grade['id']})
         students=[post('students',{'name':'学生'+str(n),'candidate_number':str(n).zfill(9),'class_id':cls['id']}) for n in (1,2,3)]
         project=post('projects',{'name':'学情诊断'});subject=post('subjects',{'name':'语文','project_id':project['id'],'group_mode':'custom'})
+        electives_seeded=False
+        def ensure_electives():
+            nonlocal electives_seeded
+            if electives_seeded:return
+            for g in (grade,other_grade):
+                request('PUT','electives',{'grade_id':g['id'],'subject':'语文','kind':'required','student_ids':[]})
+            electives_seeded=True
         groups=[post('groups',{'name':name,'subject_id':subject['id'],'grade_id':g['id'],'roster_mode':'grade'}) for name,g in (('高一组',grade),('高二组',other_grade))]
         templates=[]
         for group in groups:
@@ -29,6 +36,7 @@ def school(tmp_path,monkeypatch):
             templates.append(post('templates/'+template['id']+'/publish'))
         rooms=[post('projects/'+project['id']+'/room-tags',{'name':'01','group_id':g['id'],'expected_students':2},201) for g in groups]
         def pair(student,room=rooms[0],group=groups[0],template=templates[0]):
+            ensure_electives()
             batch=post('scan-batches',{'group_id':group['id'],'room_tag_ids':[room['id']] if room else []})
             with db.connect() as connection:
                 page=db.put(connection,'pages',{'batch_id':batch['id'],'template_id':template['id'],'side':'front','sequence':1,'status':'recognized','candidate_number':student['candidate_number'],'selections':{template['questions'][0]['id']:['A']}})
@@ -88,6 +96,7 @@ def test_concurrent_candidate_edits_and_legacy_duplicate_pairing(school):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
     f=school;r=f['request'];students=f['students'];number='000000009';barrier=Barrier(2)
+    f['ensure_electives']()
     def change(student):
         barrier.wait()
         return f['client'].put('/api/v1/students/'+student['id'],json={'candidate_number':number},headers=f['headers']).status_code
@@ -107,13 +116,21 @@ def test_concurrent_candidate_edits_and_legacy_duplicate_pairing(school):
     with db.connect() as connection:
         db.put(connection,'pages',{'batch_id':batch['id'],'side':'front','sequence':1,'status':'recognized',
                'candidate_number':number,'selections':{}})
-    r('POST','scan-batches/'+batch['id']+'/pair',status=409)
+    paired=r('POST','scan-batches/'+batch['id']+'/pair')
+    assert paired['status']=='paired' and paired['identity_review_count']==1
     with db.connect() as connection:
-        assert not db.objects(connection,'submissions')
+        held=db.objects(connection,'submissions')[0]
+        assert held['status']=='identity_review' and held['student_id']=='' and held.get('unmatched_student') is True
+        assert 'candidate_ambiguous' in held.get('identity_issues',[])
+        assert any(e.get('status')=='open' and e.get('kind')=='identity' and e.get('submission_id')==held['id'] for e in db.objects(connection,'exceptions'))
     r('PUT','students/'+students[0]['id'],{'candidate_number':'000000010'})
-    r('POST','scan-batches/'+batch['id']+'/pair')
+    updated=r('PUT','submissions/'+held['id']+'/candidate-number',{'candidate_number':number,'reason':'修正重号档案后重绑'})
+    assert updated['student_id']==students[1]['id'] and updated['status']=='ready'
     with db.connect() as connection:
-        assert db.objects(connection,'submissions')[0]['student_id']==students[1]['id']
+        resolved=db.get(connection,held['id'],'submissions')
+        assert resolved['student_id']==students[1]['id'] and resolved['status']=='ready' and not resolved.get('identity_review')
+        assert not any(e.get('status')=='open' and e.get('kind')=='identity' and e.get('submission_id')==held['id'] for e in db.objects(connection,'exceptions'))
+    assert r('POST','scan-batches/'+batch['id']+'/pair')['status']=='paired'
 
 
 def test_room_scope_expected_count_and_duplicate_guard(school):
@@ -177,12 +194,18 @@ def test_live_teacher_scope_and_unscanned_force_publication(school):
     r('PUT','teaching/relation',{'class_id':f['cls']['id'],'teacher_id':teacher['id'],'subjects':[],'homeroom':True})
     r('GET','groups/'+group['id']+'/workflow',status=403,auth=auth)
     r('POST','groups/'+group['id']+'/scan-close',{'confirm':True},403,auth=auth)
+    # Before publication, live class changes immediately narrow and restore the teacher's view.
+    r('PUT','students/'+f['students'][2]['id'],{'class_id':f['other_cls']['id']})
+    live_rows=r('GET','results?group_id='+group['id'],auth=auth)
+    assert len(live_rows)==2 and all(v['student_id']!=f['students'][2]['id'] for v in live_rows)
+    r('PUT','students/'+f['students'][2]['id'],{'class_id':f['cls']['id']})
     r('POST','results/publish',{'group_id':group['id'],'force_unscanned':True,'reason':'选科未参加'})
     rows=r('GET','results?group_id='+group['id'],auth=auth)
     assert sum(v['status']=='unscanned' and v['total'] is None for v in rows)==2
+    # Published snapshots preserve exam-time class attribution even if a student transfers later.
     r('PUT','students/'+f['students'][0]['id'],{'class_id':f['other_cls']['id']})
     rows=r('GET','results?group_id='+group['id'],auth=auth)
-    assert len(rows)==2 and all(v['student_id']!=f['students'][0]['id'] for v in rows)
+    assert len(rows)==3 and next(v for v in rows if v['student_id']==f['students'][0]['id'])['class_id']==f['cls']['id']
     r('PUT','classes/'+f['cls']['id'],{'teacher_ids':[]})
     r('GET','results?group_id='+group['id'],status=403,auth=auth)
 

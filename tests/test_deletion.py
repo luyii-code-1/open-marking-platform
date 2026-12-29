@@ -47,6 +47,8 @@ def populated(tmp_path, monkeypatch):
         subject = post(client, 'subjects', {'project_id': project['id'], 'name': '语文', 'group_mode': 'custom'}, headers)
         group = post(client, 'groups', {'subject_id': subject['id'], 'name': '一中'}, headers)
         cls = post(client, 'classes', {'name': '一班', 'grade': '10'}, headers)
+        elective = client.put('/api/v1/electives', json={'grade_id': cls['grade_id'], 'subject': '语文', 'kind': 'required', 'student_ids': []}, headers=headers)
+        assert elective.status_code == 200, elective.text
         student = post(client, 'students', {'name': '学生', 'candidate_number': '123', 'class_id': cls['id']}, headers)
         teacher = post(client, 'users', {'username': 'teacher', 'password': 'teacher-password', 'name': '教师', 'role': 'teacher'}, headers)
         teacher_headers = {'Authorization': 'Bearer ' + client.post('/api/v1/auth/login', json={'username': 'teacher', 'password': 'teacher-password'}).json()['token']}
@@ -159,6 +161,9 @@ def test_project_deletes_scores_from_previously_removed_group(populated):
 
 def test_preview_rejects_wrong_owner_expiry_running_work_and_changed_scores(populated):
     f = populated; client = f['client']; headers = f['headers']; target = f['group']['id']
+    with db.connect() as connection:
+        exc_id = db.get(connection, f['task']['id'], 'tasks')['exception_report_id']
+    post(client, f'exceptions/{exc_id}/resolve', {'resolution': '核查完成'}, headers)
     plan = post(client, f'groups/{target}/deletion-preview', None, headers)
     assert client.post(f'/api/v1/groups/{target}/deletion-preview', headers=f['teacher_headers']).status_code == 403
     assert client.get(f"/api/v1/deletion-plans/{plan['id']}/manifest", headers=f['teacher_headers']).status_code == 403
@@ -166,7 +171,9 @@ def test_preview_rejects_wrong_owner_expiry_running_work_and_changed_scores(popu
     second = client.post('/api/v1/auth/login', json={'username': other['username'], 'password': 'second-admin-password'}).json()
     response = client.post(f"/api/v1/deletion-plans/{plan['id']}/confirm", json={'confirm': True, 'reason': '核对'}, headers={'Authorization': 'Bearer ' + second['token']})
     assert response.status_code == 403
-    post(client, f"tasks/{f['task']['id']}/score", {'score': 8.5, 'idempotency_key': 'changed-score'}, f['teacher_headers'])
+    regrade = post(client, 'tasks/claim', {'template_id': f['template']['id'], 'question_id': f['question']['id']}, f['teacher_headers'])
+    assert regrade['id'] == f['task']['id'] and regrade.get('regrading') is True
+    post(client, f"tasks/{f['task']['id']}/score", {'score': 8.5, 'idempotency_key': 'changed-score', 'base_score_revision': regrade['score_revision']}, f['teacher_headers'])
     assert client.post(f"/api/v1/deletion-plans/{plan['id']}/confirm", json={'confirm': True, 'reason': '核对'}, headers=headers).status_code == 409
     assert client.get(f"/api/v1/deletion-plans/{plan['id']}/manifest", headers=headers).status_code == 409
     with db.connect() as connection:
@@ -281,13 +288,14 @@ def test_cancel_before_removal_restores_pending_page_and_mirror_once(populated, 
         assert [j['id'] for j in db.objects(conn,'jobs') if j['kind']=='process-page' and j['status']=='pending'] == [process['id']]
         assert db.get(conn,mirror['id'])['status'] == 'pending'
         assert db.get(conn,destructive['id'])['status'] == 'failed'
+    import scan_core.omr
     calls = []
     image = np.zeros((64,64),dtype=np.uint8)
     monkeypatch.setattr(paper,'decode',lambda *args:(image,None))
-    def recognize(*args):
+    def recognize_with_osd(*args):
         calls.append(True)
-        return image,'124',{}
-    monkeypatch.setattr(paper,'recognize',recognize)
+        return image,'124',{},None
+    monkeypatch.setattr(scan_core.omr,'recognize_with_osd',recognize_with_osd)
     monkeypatch.setattr(paper,'absent_mark',lambda *args:False)
     jobs.execute(process['id'])
     jobs.execute(process['id'])

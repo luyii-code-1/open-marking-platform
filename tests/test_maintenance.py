@@ -82,7 +82,7 @@ def test_maintenance_mode_permissions_blocking_and_allowlist(tmp_path, monkeypat
         export_res = client.post(
             '/api/v1/table-export',
             headers=admin,
-            json={'filename': 'check', 'columns': ['姓名'], 'rows': [['张三']]},
+            json={'title': 'check', 'headers': ['姓名'], 'rows': [['张三']]},
         )
         assert export_res.status_code == 200
         backup_res = client.post('/api/v1/system/backup', headers=admin)

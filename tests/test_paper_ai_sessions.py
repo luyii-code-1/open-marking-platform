@@ -1,6 +1,7 @@
 from collections import Counter
 from io import BytesIO
 from pathlib import Path
+import shutil
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -88,10 +89,14 @@ def test_original_paper_session_generates_printable_draft_and_revises(tmp_path, 
         short, long = first['questions'][2:]
         assert short['points'] > 0 and long['points'] == 14
         assert sum(r['height'] for r in long['regions']) > sum(r['height'] for r in short['regions'])
-        printable = client.get(f'/api/v1/templates/{draft_id}/pdf', headers=admin)
+        assert client.get(f'/api/v1/templates/{draft_id}/pdf', headers=admin).status_code == 403
+        printable = client.get(f'/api/v1/templates/{draft_id}/pdf', params={'inline': True}, headers=admin)
         assert printable.is_success and printable.content.startswith(b'%PDF')
         preview = client.post('/api/v1/templates/preview?page=1', headers=admin, json=first)
-        assert preview.is_success and preview.headers['content-type'].startswith('image/'), preview.status_code
+        if shutil.which('pdftocairo') or shutil.which('pdftoppm'):
+            assert preview.is_success and preview.headers['content-type'].startswith('image/'), preview.status_code
+        else:
+            assert preview.status_code == 503
 
         existing = client.get(proposal_path, headers=external).json()
         assert 'request_id' not in existing
@@ -165,7 +170,9 @@ def test_original_paper_prints_five_row_groups_and_separate_short_blanks(monkeyp
     draft, _ = build_paper_draft(base, spec)
     assert (draft['paper'], draft['sides']) == ('A3', 2)
     choices = draft['questions'][:12]
-    assert list(Counter(q['choice_group'] for q in choices).values()) == [5, 5, 2]
+    assert len(draft['objective_groups']) == 1
+    assert {q['choice_group'] for q in choices} == {draft['objective_groups'][0]['id']}
+    assert list(Counter(q['regions'][0]['x'] for q in choices).values()) == [5, 5, 2]
     for group in (choices[:5], choices[5:10], choices[10:]):
         regions = [q['regions'][0] for q in group]
         assert len({r['x'] for r in regions}) == 1
@@ -203,12 +210,16 @@ def test_original_paper_packs_55_mixed_choices_inside_one_frame(monkeypatch):
     assert list(row_counts.values()) == [7, 4]
     min_widths = [22] * 4 + [27] * 3 + [42] + [27] * 3
     assert all(r['width'] >= mw for r, mw in zip(starts, min_widths))
+    assert len(draft['objective_groups']) == 1
+    obj_group = draft['objective_groups'][0]
+    assert abs(obj_group['x'] - 12.0) <= 0.1
+    assert abs((obj_group['x'] + obj_group['width']) - 198.0) <= 0.1
     for row_y in row_counts:
         row_starts = [r for r in starts if r['y'] == row_y]
-        assert abs(row_starts[0]['x'] - 12.0) <= 0.1
-        assert abs((row_starts[-1]['x'] + row_starts[-1]['width']) - 198.0) <= 0.1
+        assert abs(row_starts[0]['x'] - 12.8) <= 0.1
+        assert abs((row_starts[-1]['x'] + row_starts[-1]['width']) - 197.2) <= 0.1
     choice_bottom = max(r['y'] + r['height'] for q in choices for r in q['regions'])
-    assert choice_bottom <= draft['questions'][-1]['regions'][0]['y']
+    assert obj_group['y'] + obj_group['height'] <= draft['questions'][-1]['regions'][0]['y']
 
     framed = []
 
@@ -220,12 +231,12 @@ def test_original_paper_packs_55_mixed_choices_inside_one_frame(monkeypatch):
 
     monkeypatch.setattr(paper, 'PaperCanvas', CaptureFrames)
     assert paper.pdf(draft).startswith(b'%PDF')
-    choice_top, left = starts[0]['y'], starts[0]['x']
+    group_top, group_bottom, left = obj_group['y'], obj_group['y'] + obj_group['height'], obj_group['x']
     assert len([1 for x, bottom, _, height in framed
-                if abs(x - left) <= 2 and abs(bottom - height - choice_top) <= 2
-                and abs(bottom - choice_bottom) <= 2]) == 1
+                if abs(x - left) <= 2 and abs(bottom - height - group_top) <= 2
+                and abs(bottom - group_bottom) <= 2]) == 1
     assert not [1 for _, bottom, _, height in framed
-                if choice_top - 2 <= bottom - height < choice_bottom and bottom < choice_bottom - 2 and height > 20]
+                if group_top - 2 <= bottom - height < group_bottom and bottom < group_bottom - 2 and height > 20]
 
 
 def test_major_questions_keep_one_score_and_print_only_their_uploaded_figures(tmp_path, monkeypatch):
@@ -317,7 +328,8 @@ def test_major_questions_keep_one_score_and_print_only_their_uploaded_figures(tm
 
         monkeypatch.setattr(paper, 'PaperCanvas', CaptureFigure)
         assert client.delete(admin_path + '/' + session['id'], headers=admin).is_success
-        printed = client.get(f'/api/v1/templates/{draft_id}/pdf', headers=admin)
+        assert client.get(f'/api/v1/templates/{draft_id}/pdf', headers=admin).status_code == 403
+        printed = client.get(f'/api/v1/templates/{draft_id}/pdf', params={'inline': True}, headers=admin)
         assert printed.is_success and printed.content.startswith(b'%PDF')
         assert len(printed_figures) == 1
 

@@ -6,11 +6,11 @@ def manual_binding(template):
 
 
 def panels(template):
-    return template.get('sheet_columns', 2 if template['paper']=='A3' else 1) if manual_binding(template) else 1
+    return template.get('sheet_columns', 2 if template.get('paper')=='A3' else 1) if manual_binding(template) else 1
 
 
 def dimensions(template):
-    return (420,297) if template['paper']=='A3' else (210,297)
+    return (420,297) if template.get('paper')=='A3' else (210,297)
 
 
 def print_style_enabled(template):

@@ -139,7 +139,7 @@ class CandidateReassignmentTests(unittest.TestCase):
         raw = Path(self.directory.name) / 'raw.image'; raw.write_bytes(b'fixture')
         (Path(self.directory.name) / 'pages').mkdir(exist_ok=True)
         with patch('server.paper.decode', return_value=(image, {})), \
-             patch('server.paper.recognize', return_value=(image, self.old['candidate_number'], {qid: ['B']})), \
+             patch('scan_core.omr.recognize_with_osd', return_value=(image, self.old['candidate_number'], {qid: ['B']}, {})), \
              patch('server.paper.absent_mark', return_value=False), \
              patch('server.storage.materialize', return_value=raw), patch('server.storage.mirror'):
             jobs.process_page(page['id'])

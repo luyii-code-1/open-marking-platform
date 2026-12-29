@@ -1,6 +1,7 @@
 import base64
 import io
 import json
+import shutil
 from uuid import uuid4
 
 import cv2
@@ -102,6 +103,8 @@ def test_external_rejects_other_layout_and_uncertain_fill():
 
 @pytest.mark.parametrize('paper,pdf_page', [('A4', A4), ('A3', landscape(A3))])
 def test_reference_import_reads_both_pdf_faces(paper, pdf_page):
+    if not (shutil.which('pdftoppm') and shutil.which('pdfinfo')):
+        pytest.skip('Poppler is required to render reference PDFs')
     output = io.BytesIO()
     pdf = canvas.Canvas(output, pagesize=pdf_page)
     for face in ('Front', 'Back'):
@@ -133,6 +136,7 @@ def test_publish_trial_and_wire_compatibility(tmp_path, monkeypatch):
             project = db.put(connection, 'projects', {'name': '兼容测试', 'status': 'draft'})
             subject = db.put(connection, 'subjects', {'project_id': project['id'], 'name': '数学'})
             group = db.put(connection, 'groups', {'subject_id': subject['id'], 'name': '题卡组'})
+            db.put(connection, 'students', {'name': '测试考生', 'candidate_number': '012', 'class_id': 'class'})
         template['group_id'] = group['id']
         group_url = f"/api/v1/groups/{group['id']}"
         reference = client.post(group_url + '/compatible/reference', data={'paper': 'A4'},

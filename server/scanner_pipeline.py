@@ -427,6 +427,8 @@ def verify_result(template, side, result, original, normalized, cuts):
     from scan_core import omr_v4
     if compatible_omr.profile(template):
         supported = {compatible_omr.ENGINE_VERSION, 'omp-external-1', 'omp-omr-4', 'omp-omr-3'}
+        if not statistics_sheet.uses_candidate_number(template) or statistics_sheet.enabled(template):
+            supported.add(statistics_sheet.ENGINE_VERSION)
     elif not statistics_sheet.uses_candidate_number(template):
         supported = {statistics_sheet.ENGINE_VERSION}
     else:

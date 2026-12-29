@@ -52,10 +52,15 @@ def test_archive_scopes_project_and_backup_is_readable(tmp_path,monkeypatch):
         assert download.status_code==200
         with zipfile.ZipFile(io.BytesIO(download.content)) as package:
             data=json.loads(package.read('data.json'))
-            ids={r['data']['id'] for r in data['records']}
-            assert ids == {first['id'], subject['id'], group['id'], batch['id'], page_id}
+            assert data == {'format': 'omp-project-files-1', 'project_id': first['id']}
             assert package.read('pages/'+page_id+'.image')==b'image evidence'
             assert {entry['path'] for entry in json.loads(package.read('manifest.json'))}=={'data.json','pages/'+page_id+'.image'}
+        from server.archive import collect
+        with db.connect() as connection:
+            _, records, full_data = collect(connection, first['id'], include_business=True)
+            ids = {r['data']['id'] for r in records}
+            assert ids == {first['id'], subject['id'], group['id'], batch['id'], page_id}
+            assert full_data['format'] == 'omp-project-2'
         backup=client.post('/api/v1/system/backup',headers=headers)
         assert backup.status_code==200
         from server.backups import inspect

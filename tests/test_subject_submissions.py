@@ -2,7 +2,6 @@
 from uuid import uuid4
 
 import pytest
-from fastapi import HTTPException
 
 from server import db
 from server.analysis import analyze
@@ -94,13 +93,14 @@ def test_standard_pair_rejects_conflict_before_enrollment_and_preserves_frozen_c
                 'batch_id': batch['id'], 'side': 'front', 'status': 'recognized',
                 'sequence': i, 'candidate_number': student['candidate_number'], 'selections': {},
             })
-    for body in (None, {'normal_only': False}, {'normal_only': True}):
-        with pytest.raises(HTTPException) as error:
-            pair(batch['id'], body, actor)
-        assert error.value.status_code == 409 and '本科目已有答卷' in error.value.detail
+    paired = pair(batch['id'], None, actor)
+    assert paired['status'] == 'paired' and paired['identity_review_count'] == 1
     with db.connect() as conn:
         assert db.get(conn, frozen['result_snapshot_id'], 'result-snapshots') == snapshot
         assert results_for(conn, a['id'], actor)[0]['converted_score'] == 70
-        assert not db.find(conn, 'submissions', group_id=b['id'])
-        assert db.get(conn, b['id'], 'groups') == b
-        assert db.get(conn, batch['id'], 'scan-batches')['status'] == 'front'
+        subs = {s['student_id']: s for s in db.find(conn, 'submissions', group_id=b['id'])}
+        assert set(subs) == {first['id'], second['id']}
+        assert subs[second['id']]['status'] == 'ready' and not subs[second['id']].get('identity_review')
+        assert subs[first['id']]['status'] == 'identity_review'
+        assert 'duplicate_subject' in subs[first['id']].get('identity_issues', [])
+        assert db.get(conn, batch['id'], 'scan-batches')['status'] == 'paired'

@@ -213,7 +213,7 @@ def test_objective_reprocess_preserves_identity_overrides_and_subjective_scores(
             batch=db.put(connection,'scan-batches',{'group_id':template['group_id'],'template_id':template['id'],'status':'paired'})
             page=db.put(connection,'pages',{'batch_id':batch['id'],'side':'front','status':'recognized','candidate_number':'111','selections':{objective['id']:['B']},**({'upload_format':'jpeg-sheet-1'} if sheet_only else {})})
             submission=db.find(connection,'submissions',template_id=template['id'])[0]
-            submission.update(pages=[page['id']],objective_overrides={objective['id']:['C']});db.put(connection,'submissions',submission)
+            submission.update(candidate_number='111',pages=[page['id']],objective_overrides={objective['id']:['C']});db.put(connection,'submissions',submission)
             task=db.put(connection,'tasks',{**scope,'submission_id':submission['id'],'user_id':teachers[0][0],'created_at':time.time(),'status':'completed','score_cents':1000})
             job=db.put(connection,'jobs',{'kind':'objective-reprocess','payload':{'group_id':template['group_id']},'actor':admin and teachers[0][0],'status':'running','run_token':'run'})
             job['actor']=connection.execute("SELECT id FROM users WHERE role='admin'").fetchone()[0];db.put(connection,'jobs',job)
@@ -222,11 +222,11 @@ def test_objective_reprocess_preserves_identity_overrides_and_subjective_scores(
         def materialize(relative):requested.append(relative);return source
         monkeypatch.setattr('server.storage.materialize',materialize)
         monkeypatch.setattr('server.paper.decode',lambda *args:(np.zeros((4,4),dtype=np.uint8),'code'))
-        monkeypatch.setattr('server.paper.recognize',lambda *args:(np.zeros((4,4),dtype=np.uint8),'999',{objective['id']:['A']}))
+        monkeypatch.setattr('server.omr.recognize_normalized',lambda *args:('999',{objective['id']:['A']}))
         from server.objective_reprocess import perform
         result=perform(job,lambda *args:None)
         assert result['updated_pages']==1
-        assert requested==['pages/'+page['id']+('.jpg' if sheet_only else '.image')]
+        assert requested==['pages/'+page['id']+('.jpg' if sheet_only else '.png')]
         with db.connect() as connection:
             updated=db.get(connection,page['id'])
             assert updated['candidate_number']=='111' and updated['selections'][objective['id']]==['A']

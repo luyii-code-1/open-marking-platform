@@ -107,7 +107,7 @@ def test_resolve_subjective_exception_uses_the_requested_review_path(tmp_path, m
         for stale in (request, {**request, 'review_version': previous}):
             assert client.post(base + '/review', headers=admin, json=stale).status_code == 409
         assert client.post(base + '/review', headers=manager_headers, json={**request, 'review_version': version}).status_code == 403
-        assert details['context']['subjective_question'] == {'label': '1', 'points': 20, 'step': .5}
+        assert details['context']['subjective_question'] == {'label': '1', 'points': 20, 'step': .5, 'scoring_mode': 'unified'}
         assert client.post(base + '/review', headers=reporter[1], json={'action': action}).status_code == 403
         with db.connect() as connection:
             db.put(connection, 'groups', {**group, 'frozen': True})

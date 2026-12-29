@@ -275,11 +275,13 @@ def correct_page(identifier:str,body:dict,current=Depends(scan_admin)):
             if not remaining_open:
                 batch['status'] = 'front'
                 put(db, 'scan-batches', batch, current['id'])
+        batch_pages = find(db, 'pages', batch_id=batch['id'])
         remaining_active = [
-            p for p in find(db, 'pages', batch_id=batch['id'])
+            p for p in batch_pages
             if not p.get('excluded') and not p.get('superseded') and not p.get('linked_submission_id')
         ]
-        if page.get('excluded') and not remaining_active and batch.get('status') != 'paired':
+        has_linked_pages = any(p.get('linked_submission_id') for p in batch_pages)
+        if page.get('excluded') and has_linked_pages and not remaining_active and batch.get('status') != 'paired':
             batch['status'] = 'paired'
             put(db, 'scan-batches', batch, current['id'])
         should_auto_pair = (
@@ -454,8 +456,17 @@ def replace_page(identifier:str,body:dict,current=Depends(admin)):
         cleared_overrides = {qid: old_overrides.pop(qid) for qid in list(old_overrides) if qid in affected}
         if cleared_overrides:
             submission['objective_overrides'] = old_overrides
-        submission.setdefault('page_history',[]).append({'page':index+1,'old_page_id':submission['pages'][index],'new_page_id':page['id'],'reason':note,'at':time.time(),**({'cleared_overrides':cleared_overrides} if cleared_overrides else {})})
+        old_page_id = submission['pages'][index]
+        submission.setdefault('page_history',[]).append({'page':index+1,'old_page_id':old_page_id,'new_page_id':page['id'],'reason':note,'at':time.time(),**({'cleared_overrides':cleared_overrides} if cleared_overrides else {})})
         submission['pages'][index]=page['id']
+        if old_page_id and old_page_id != page['id']:
+            old_page = get(db, old_page_id, 'pages')
+            if old_page:
+                old_page.pop('linked_submission_id', None)
+                old_page.pop('identity_review', None)
+                old_page.pop('identity_previous_status', None)
+                old_page.update(superseded=True, superseded_by_page_id=page['id'], superseded_at=time.time())
+                put(db, 'pages', old_page, current['id'])
         if index == 0 or submission.get('status') != 'absent':
             submission['status'] = 'absent' if (index == 0 and uses_absence_mark(template) and page.get('absent_mark')) else 'ready'
             if index == 0:
@@ -564,6 +575,7 @@ def reassign_submission_candidate(db, identifier: str, body: dict, current: dict
             if note:
                 page['correction_reason'] = note
             put(db, 'pages', page, current['id'])
+    put(db, 'submissions', submission, current['id'])
     from .anomalies import check_submission
     check_submission(db, submission, current['id'])
     updated = put(db, 'submissions', submission, current['id'])

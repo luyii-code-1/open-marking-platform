@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 
 from redis.exceptions import ConnectionError as RedisConnectionError, WatchError
 
-from server import db, workspace_activity as activity
+from server import cache, db, workspace_activity as activity
 
 
 def test_status_ignores_ws_and_internal_checks(tmp_path, monkeypatch):
@@ -84,7 +84,7 @@ def test_service_incident_across_workers_recovery_and_cache_failure(monkeypatch)
 
 def test_job_notice_key_tracks_state_and_attempt_not_progress(tmp_path, monkeypatch):
     monkeypatch.setattr(db, 'ROOT', tmp_path)
-    monkeypatch.setattr(activity, '_activity_cache', {})
+    cache.close_cache()
     db.initialize()
     with db.connect() as conn:
         job = db.put(conn, 'jobs', {'kind': 'mirror', 'status': 'running', 'attempts': 1, 'run_token': 'secret-run'})

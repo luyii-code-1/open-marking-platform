@@ -51,8 +51,8 @@ def test_gradebook_publications_duplicates_preview_and_scope(tmp_path,monkeypatc
         sheet=load_workbook(io.BytesIO(export.content)).active
         headers_row, student_row = sheet.values
         record=dict(zip(headers_row,student_row))
-        assert (record['准考证号'],record['总分'],record['范围排名'])==('001',10,1)
-        changed={**query,'columns':'name,total','format':'csv','preview_version':preview['version']}
+        assert (record['准考证号'],record['历史'],record['范围排名'])==('001',10,1)
+        changed={**query,'columns':'name,'+subject['id'],'format':'csv','preview_version':preview['version']}
         assert client.get('/api/v1/gradebook',params=changed,headers=headers).status_code==409
         with db.connect() as connection:db.put(connection,'submissions',{k:v for k,v in submission.items() if k!='id'})
         duplicate=client.get('/api/v1/gradebook',params=query,headers=headers).json()['rows'][0]

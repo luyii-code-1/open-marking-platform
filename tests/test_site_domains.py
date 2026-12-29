@@ -109,14 +109,16 @@ def test_only_admin_can_choose_https_ready_domain_and_external_links_follow_sele
             websocket_ready = socket.receive_json()
         assert websocket_ready == {'type': 'ready'}
         assert _begin_device(client, 'management')['verification_uri'] == 'https://' + NEW + '/#/assistant-oauth'
-        pairing = client.post('/api/v1/scanner/pairings', headers=manager).raise_for_status().json()
+        assert client.post('/api/v1/scanner/pairings', headers=manager).status_code == 403
+        pairing = client.post('/api/v1/scanner/pairings', headers=admin).raise_for_status().json()
         assert pairing['server_origin'] == 'https://' + NEW
 
         with monkeypatch.context() as edge:
             edge.setitem(client.headers, 'Host', EDGE)
             assert client.get(origin, headers=manager).raise_for_status().json()['origin'] == 'https://' + EDGE
             assert _begin_device(client, 'management')['verification_uri'] == 'https://' + EDGE + '/#/assistant-oauth'
-            pairing = client.post('/api/v1/scanner/pairings', headers=manager).raise_for_status().json()
+            assert client.post('/api/v1/scanner/pairings', headers=manager).status_code == 403
+            pairing = client.post('/api/v1/scanner/pairings', headers=admin).raise_for_status().json()
             assert pairing['server_origin'] == 'https://' + EDGE
             assert client.get(settings, headers=admin).raise_for_status().json()['current_domain'] == NEW
 

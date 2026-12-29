@@ -12,7 +12,7 @@ from uuid import uuid4
 from PIL import Image
 import pytest
 from fastapi.testclient import TestClient
-from server import db,backups,recovery,jobs
+from server import db,backups,recovery,jobs,release
 from server.postgres import open_connection
 from server.main import app
 
@@ -158,7 +158,10 @@ def test_restore_honors_completed_purge_and_checks_other_pages(tmp_path, monkeyp
     with TestClient(app) as client:
         _, headers, project, _, page, _ = seed(client, root)
         url = '/api/v1/projects/' + project['id']
-        plan = client.post(url + '/release-preview', json={'action': 'purge'}, headers=headers).json()
+        rejected = client.post(url + '/release-preview', json={'action': 'purge'}, headers=headers)
+        assert rejected.status_code == 422 and '浏览器对象归档' in rejected.json()['detail']
+        actor = client.get('/api/v1/auth/me', headers=headers).json()
+        plan = release.prepare_purge(project['id'], actor)
         done = client.post(url + '/release', json={'plan_id': plan['id'], 'confirm': True}, headers=headers)
         assert done.json()['status'] == 'completed'
         with db.connect() as conn:
@@ -188,7 +191,10 @@ def test_partial_purge_restore_validates_remaining_files_and_resumes(tmp_path, m
     with TestClient(app) as client:
         account, headers, project, _, page, _ = seed(client, source)
         url = '/api/v1/projects/' + project['id']
-        plan = client.post(url + '/release-preview', json={'action':'purge'}, headers=headers).json()
+        rejected = client.post(url + '/release-preview', json={'action':'purge'}, headers=headers)
+        assert rejected.status_code == 422 and '浏览器对象归档' in rejected.json()['detail']
+        actor = client.get('/api/v1/auth/me', headers=headers).json()
+        plan = release.prepare_purge(project['id'], actor)
         payload = {'plan_id':plan['id'], 'confirm':True}
         image = source / 'pages' / (page['id'] + '.image')
         normalized = image.with_suffix('.png')

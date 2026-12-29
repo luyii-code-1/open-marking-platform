@@ -28,33 +28,33 @@ def test_configurable_anomalies_pair_details_acknowledgement_and_bulk(tmp_path,m
         assert client.put(path,json=rules,headers=headers).json()['checked_submissions']==0
         assert client.post(f"/api/v1/scan-batches/{batch['id']}/pair",headers=headers).status_code==200
         issues=client.get('/api/v1/exceptions',params={'group_id':group['id'],'status':'open'},headers=headers).json()
-        assert {i['rule'] for i in issues}==set(rules)
-        run=next(i for i in issues if i['rule']=='same_answer_run')
-        assert run['evidence']['runs']==[{'answer':'A','question_numbers':[1,3,5,7,9]}]
-        detail=client.get(f"/api/v1/exceptions/{run['id']}",headers=headers).json()
+        # Automatic objective blank/overmark/run patterns no longer open system exceptions.
+        assert issues==[]
+        with db.connect() as connection:
+            submission=db.objects(connection,'submissions')[0]
+            manual_issue=db.put(connection,'exceptions',{'group_id':group['id'],'batch_id':batch['id'],'page_id':page['id'],'submission_id':submission['id'],'kind':'manual','source':'manual','status':'open','reason':'人工抽查待核对'})
+        detail=client.get(f"/api/v1/exceptions/{manual_issue['id']}",headers=headers).json()
         assert detail['context']['room']=='考场1' and detail['context']['student_name']=='张同学'
         assert detail['context']['template_id'] == template['id']
         assert detail['context']['batch_id'] == batch['id'] and detail['context']['batch_status'] == 'paired'
-        assert detail['context']['page_id'] == page['id'] and detail['context']['submission_id'] == run['submission_id']
+        assert detail['context']['page_id'] == page['id'] and detail['context']['submission_id'] == submission['id']
         assert detail['context']['task_id'] is None and detail['context']['group_frozen'] is False
         assert detail['pages'][0]['selections']['11']==['A','B']
         objective_path = f"/api/v1/groups/{group['id']}/objective-review"
-        objective_detail = client.get(objective_path, params={'submission_id': run['submission_id']}, headers=headers)
+        objective_detail = client.get(objective_path, params={'submission_id': submission['id']}, headers=headers)
         assert objective_detail.status_code == 200
         objective_rows = objective_detail.json()['students']
-        assert [row['submission_id'] for row in objective_rows] == [run['submission_id']]
+        assert [row['submission_id'] for row in objective_rows] == [submission['id']]
         assert objective_rows[0]['page_ids'] == [page['id']]
         assert objective_rows[0]['original_selections'][questions[5]['id']] == ['A','B']
         assert client.get(objective_path, params={'submission_id': str(uuid4())}, headers=headers).status_code == 404
         # An invalid item prevents every change in an atomic bulk operation.
-        assert client.post('/api/v1/exceptions/resolve',json={'ids':[run['id'],str(uuid4())],'resolution':'人工核对'},headers=headers).status_code==404
-        assert client.get(f"/api/v1/exceptions/{run['id']}",headers=headers).json()['exception']['status']=='open'
-        ids=[i['id'] for i in issues]
-        assert client.post('/api/v1/exceptions/resolve',json={'ids':ids,'resolution':'确认原始填涂，无需更正'},headers=headers).json()['resolved']==3
+        assert client.post('/api/v1/exceptions/resolve',json={'ids':[manual_issue['id'],str(uuid4())],'resolution':'人工核对'},headers=headers).status_code==404
+        assert client.get(f"/api/v1/exceptions/{manual_issue['id']}",headers=headers).json()['exception']['status']=='open'
+        assert client.post('/api/v1/results/publish',json={'group_id':group['id']},headers=headers).status_code==409
+        assert client.post('/api/v1/exceptions/resolve',json={'ids':[manual_issue['id']],'resolution':'确认原始填涂，无需更正'},headers=headers).json()['resolved']==1
         assert client.put(path,json=rules,headers=headers).status_code==200
         assert client.get('/api/v1/exceptions',params={'status':'open'},headers=headers).json()==[]
-        with db.connect() as connection:
-            submission=db.objects(connection,'submissions')[0]
         correction_path=f"/api/v1/submissions/{submission['id']}/objective"
         correction=client.put(correction_path,json={'reason':'核查浅色填涂','selections':{questions[5]['id']:['A'],questions[6]['id']:['B']}},headers=headers)
         assert correction.status_code==200,correction.text
@@ -64,14 +64,12 @@ def test_configurable_anomalies_pair_details_acknowledgement_and_bulk(tmp_path,m
         invalid=client.put(correction_path,json={'reason':'核对','selections':{questions[0]['id']:['E']}},headers=headers)
         assert invalid.status_code==422
         rules['same_answer_run']['min_run']=4
-        client.put(path,json=rules,headers=headers)
-        reopened=client.get('/api/v1/exceptions',params={'status':'open'},headers=headers).json()
-        assert len(reopened)==1 and reopened[0]['id']==run['id']
-        assert client.post('/api/v1/results/publish',json={'group_id':group['id']},headers=headers).status_code==409
+        assert client.put(path,json=rules,headers=headers).status_code==200
+        assert client.get('/api/v1/exceptions',params={'status':'open'},headers=headers).json()==[]
         assert client.put(path,json={},headers=headers).status_code==200
         assert client.get('/api/v1/exceptions',params={'status':'open'},headers=headers).json()==[]
         assert client.post('/api/v1/results/publish',json={'group_id':group['id']},headers=headers).status_code==200
-        published_detail=client.get(f"/api/v1/exceptions/{run['id']}",headers=headers).json()['context']
+        published_detail=client.get(f"/api/v1/exceptions/{manual_issue['id']}",headers=headers).json()['context']
         assert published_detail['group_frozen'] is True and published_detail['scans_purged'] is False
         assert client.put(path,json=rules,headers=headers).status_code==409
         assert client.put(correction_path,json={'reason':'核对','selections':{questions[0]['id']:[]}},headers=headers).status_code==409
@@ -91,7 +89,8 @@ def test_candidate_correction_clears_missing_information_flag(tmp_path,monkeypat
             db.put(connection,'students',{'name':'学生','class_id':'class','candidate_number':'001'})
             page=db.put(connection,'pages',{'batch_id':batch['id'],'side':'front','sequence':1,'candidate_number':'0?1','status':'recognized'})
             check_candidate(connection,page)
-        assert len(client.get('/api/v1/exceptions',params={'status':'open'},headers=headers).json())==1
+        open_issues=client.get('/api/v1/exceptions',params={'status':'open'},headers=headers).json()
+        assert len(open_issues)==2 and {i['source'] for i in open_issues}=={'automatic','scan_identity'}
         response=client.put(f"/api/v1/pages/{page['id']}",json={'reason':'核对原始卷面','candidate_number':'001'},headers=headers)
         assert response.status_code==200,response.text
         assert client.get('/api/v1/exceptions',params={'status':'open'},headers=headers).json()==[]

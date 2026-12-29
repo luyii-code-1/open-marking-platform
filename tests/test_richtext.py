@@ -99,10 +99,11 @@ def test_font_family_size_colors_and_character_styles():
 
 
 def test_browser_serialized_print_colors():
-    html = '<p><span style="color: rgb(18, 52, 86); background-color: rgba(221, 238, 255, 1)">文字</span></p>'
-    fragment = flowables(html, 300)[0].frags[0]
-    assert fragment.textColor.hexval() == '0x123456'
-    assert fragment.backColor.hexval() == '0xddeeff'
+    html = '<p><span style="color: rgb(18, 52, 86); background-color: rgba(221, 238, 255, 1)">文字</span><span style="color: red">红色</span></p>'
+    frags = flowables(html, 300)[0].frags
+    assert frags[0].textColor.hexval() == '0x123456'
+    assert frags[0].backColor.hexval() == '0xddeeff'
+    assert frags[1].textColor.hexval() == '0xff0000'
 
 
 def test_paragraph_spacing_indents_and_measurement_height():
@@ -150,7 +151,7 @@ def test_enclosed_text_is_indivisible_vector_and_keeps_source_text():
 @pytest.mark.parametrize('html',[
     '<span style="font-size:5pt">文字</span>',
     '<span style="font-size:37pt">文字</span>',
-    '<span style="color:red">文字</span>',
+    '<span style="color:rebeccapurple">文字</span>',
     '<span style="background-color:url(secret)">文字</span>',
     '<span style="color:rgb(256, 0, 0)">文字</span>',
     '<span style="color:rgba(0, 0, 0, .5)">文字</span>',
