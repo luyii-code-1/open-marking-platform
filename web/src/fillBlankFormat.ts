@@ -68,6 +68,8 @@ export type BlankTreeConfig = {
 	groups: BlankGroup[];
 };
 
+export const DEFAULT_FILL_BLANK_GAP_MM = 8;
+
 const CIRCLE_CHARS = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩', '⑪', '⑫', '⑬', '⑭', '⑮', '⑯', '⑰', '⑱', '⑲', '⑳'];
 
 export function formatSubLabel(index: number, style: SubBlankStyle, startNumber = 1): string {
@@ -330,6 +332,7 @@ export function buildContinuousGroupHtml(
 		defaultLengthMm: lengthMm,
 		lineHeightPt: 30,
 		afterPt: 4,
+		itemGapMm: DEFAULT_FILL_BLANK_GAP_MM,
 		fontSizePt: baseFontSizePt,
 		hangIndent: true,
 		groups: [{id: crypto.randomUUID(), titlePrefix: `${startNumber}.`, rows: [{id: crypto.randomUUID(), cards}]}],
@@ -411,7 +414,7 @@ export function createInitialBlankTree(
 		defaultLengthMm,
 		lineHeightPt: 30,
 		afterPt: 4,
-		itemGapMm: 0,
+		itemGapMm: DEFAULT_FILL_BLANK_GAP_MM,
 		hangIndent: true,
 	};
 

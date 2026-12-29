@@ -48,6 +48,7 @@ import {
 	subjectiveInsetXMm,
 	syncSubjectiveQuestionHeights,
 	templateFontSizePt,
+	templateFontStack,
 } from './sheetRegions';
 import {FillBlankGeneratorModal} from './FillBlankGeneratorModal';
 
@@ -823,11 +824,13 @@ export function SubjectiveEditor({
 				const inset = subjectiveInsetXMm(template);
 				const availW = targetReg ? Math.max(40, targetReg.width - (inset * 2)) : 180;
 				const targetFontPt = templateFontSizePt(template, 'subjective');
+				const targetFontStack = templateFontStack(template, 'subjective');
 				const currentRcfg = targetReg ? resolveRegionConfig(targetQ, targetReg, fillGenTarget.rIdx) : null;
 				return (
 					<FillBlankGeneratorModal
 						open
 						baseFontSize={targetFontPt}
+						fontFamily={targetFontStack}
 						availableWidthMm={availW}
 						question={targetQ}
 						onCancel={() => setFillGenTarget(null)}

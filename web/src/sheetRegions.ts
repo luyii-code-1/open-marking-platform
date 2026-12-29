@@ -41,7 +41,11 @@ export function templateFontSizePt(template: Pick<Template, 'font_size' | 'typog
 		return Math.max(6, Math.min(36, raw));
 	}
 
-	const fallback = template.font_size ?? (kind === 'note' ? 13 : 8);
+	const subjRaw = template.typography?.subjective_size;
+	const baseSize = typeof subjRaw === 'number' && Number.isFinite(subjRaw)
+		? subjRaw
+		: (typeof template.font_size === 'number' && Number.isFinite(template.font_size) ? template.font_size : 8);
+	const fallback = kind === 'note' && template.font_size === undefined && subjRaw === undefined ? 13 : baseSize;
 	return Math.max(6, Math.min(36, fallback));
 }
 
@@ -260,15 +264,18 @@ export function measureHtmlHeightMm(html: string, widthMm: number, fontSizePt = 
 				padding: '0',
 				margin: '0',
 				overflow: 'visible',
-				overflowWrap: 'anywhere',
-				wordBreak: 'break-word',
-				whiteSpace: 'normal',
+				overflowWrap: 'break-word',
+				wordBreak: 'normal',
+				whiteSpace: 'pre-wrap',
+				fontKerning: 'none',
+				fontVariantLigatures: 'none',
+				fontFeatureSettings: '"kern" 0, "liga" 0, "clig" 0, "calt" 0, "palt" 0, "halt" 0, "chws" 0, "vhal" 0',
 			});
 			document.body.appendChild(measureHost);
 		}
 
 		const widthPx = safeW * 96 / 25.4;
-		measureHost.className = 'rich-editor paper-html-measure';
+		measureHost.className = 'rich-editor paper-rich-content paper-html-measure';
 		measureHost.style.width = `${widthPx}px`;
 		measureHost.style.fontFamily = fontFamilyCss;
 		measureHost.style.fontSize = `${fontSizePt}pt`;

@@ -47,6 +47,7 @@ import {
 import {Button} from './Button';
 import {
 	EditorHistory,
+	cssFontStack,
 	enclosedText,
 	enclosedTextError,
 	fontSizePresets,
@@ -71,6 +72,9 @@ import {
 } from './richTextSmart';
 import './richEditorTools.css';
 import {paperSymbolGroups} from './paperSymbols';
+import {computePaperLeadShiftPt, fitLines, syncPaperLineAlignment} from './paperRichLayout';
+
+export {computePaperLeadShiftPt, fitLines, syncPaperLineAlignment};
 
 function answerLine(doc: Document, mm: number | 'end') {
 	const length = mm === 'end' ? 'end' : Math.max(1, Math.min(400, Math.round(mm * 10) / 10));
@@ -207,8 +211,9 @@ export function cleanHtml(value: string, options: {baseFontSize?: number; conver
 			36,
 		);
 		const elementSize = resolvedFontSize ? parseFloat(resolvedFontSize) : baseFontSize;
+		const resolvedFont = paperFont(style.fontFamily || legacyFace);
 		const retained: [string, string][] = [
-			['font-family', paperFont(style.fontFamily || legacyFace)],
+			['font-family', resolvedFont ? cssFontStack(resolvedFont) : ''],
 			['font-size', resolvedFontSize],
 			['color', hexColor(style.color || legacyColor)],
 			['background-color', hexColor(style.backgroundColor)],
@@ -358,25 +363,6 @@ export type RichEditorProps = {
 	extraToolbar?: React.ReactNode;
 };
 
-export function fitLines(root: HTMLElement) {
-	for (const line of root.querySelectorAll<HTMLElement>('[data-answer-line="end"]')) {
-		const block = line.parentElement?.closest<HTMLElement>('p,div,li,td,th') ?? root;
-		line.style.width = '0.015625px';
-		const rect = block.getBoundingClientRect(),
-			css = getComputedStyle(block);
-		const rightInset = parseFloat(css.paddingRight) + parseFloat(css.borderRightWidth);
-		const leftInset = parseFloat(css.paddingLeft) + parseFloat(css.borderLeftWidth);
-		const boxWidth = parseFloat(css.width) + (css.boxSizing === 'border-box' ? 0 : leftInset + rightInset);
-		const scale = rect.width / boxWidth;
-		if (!Number.isFinite(scale) || scale <= 0) {
-			continue;
-		}
-
-		const right = (rect.right - line.getBoundingClientRect().left) / scale;
-		line.style.width = Math.max(0, Math.floor((right - rightInset) * 64) / 64) + 'px';
-	}
-}
-
 type Bookmark = {start: number[]; startOffset: number; end: number[]; endOffset: number};
 type Snapshot = {html: string; selection: Bookmark | null};
 function nodePath(root: Node, node: Node) {
@@ -519,7 +505,8 @@ export function RichEditor({
 		setContentSnapshot(html);
 		history.current.reset({html, selection: null});
 		fitLines(root);
-	}, [value, baseFontSize]);
+		syncPaperLineAlignment(root, baseFontSize, baseLeading);
+	}, [value, baseFontSize, baseLeading]);
 
 	useLayoutEffect(() => {
 		const root = editor.current;
@@ -527,16 +514,23 @@ export function RichEditor({
 			return;
 		}
 
-		const observer = new ResizeObserver(() => fitLines(root));
+		const run = () => {
+			fitLines(root);
+			syncPaperLineAlignment(root, baseFontSize, baseLeading);
+		};
+
+		run();
+		const observer = new ResizeObserver(run);
 		observer.observe(root);
 		return () => observer.disconnect();
-	}, [textStyle?.fontSize, textStyle?.lineHeight]);
+	}, [textStyle?.fontSize, textStyle?.lineHeight, textStyle?.fontFamily, baseFontSize, baseLeading]);
 
 	useEffect(() => {
 		let cancelled = false;
 		const refit = () => {
 			if (!cancelled && editor.current) {
 				fitLines(editor.current);
+				syncPaperLineAlignment(editor.current, baseFontSize, baseLeading);
 			}
 		};
 
@@ -777,6 +771,7 @@ export function RichEditor({
 		}
 
 		fitLines(root);
+		syncPaperLineAlignment(root, baseFontSize, baseLeading);
 	}
 
 	function replaceEntireContent(nextHtml: string, statusMessage?: string) {
@@ -805,6 +800,7 @@ export function RichEditor({
 		}
 
 		fitLines(root);
+		syncPaperLineAlignment(root, baseFontSize, baseLeading);
 		remember();
 		if (statusMessage) {
 			message.success(statusMessage);
@@ -857,6 +853,7 @@ export function RichEditor({
 		lastValue.current = snapshot.html;
 		setContentSnapshot(snapshot.html);
 		fitLines(root);
+		syncPaperLineAlignment(root, baseFontSize, baseLeading);
 		remember();
 		onChange(snapshot.html);
 	}
@@ -1379,6 +1376,7 @@ export function RichEditor({
 			changed();
 			placeCaretAdjacentToAtomic(next, 'after');
 			fitLines(root);
+			syncPaperLineAlignment(root, baseFontSize, baseLeading);
 			return;
 		}
 
@@ -2243,7 +2241,7 @@ export function RichEditor({
 					disabled={readOnly}
 					onChange={event => {
 						setFont(event.target.value);
-						inlineStyle('font-family', event.target.value);
+						inlineStyle('font-family', event.target.value ? cssFontStack(event.target.value) : '');
 					}}
 				>
 					<option value=''>跟随整卡（{defaultFontLabel}）</option>
@@ -2459,7 +2457,7 @@ export function RichEditor({
 			{toolbarHost ? createPortal(toolbar, toolbarHost) : toolbarHost === undefined ? toolbar : null}
 			<div
 				ref={editor}
-				className='rich-editor'
+				className='rich-editor paper-rich-content'
 				style={textStyle}
 				contentEditable={!readOnly}
 				suppressContentEditableWarning
@@ -2483,6 +2481,8 @@ export function RichEditor({
 					}
 
 					const root = editor.current;
+					const rootRect = root.getBoundingClientRect();
+					const scaleY = root.offsetHeight > 0 ? rootRect.height / root.offsetHeight : 1;
 					const blocks = root.querySelectorAll<HTMLElement>('p, div, li, h1, h2, h3, h4, h5, h6');
 					let hit: HTMLElement | null = null;
 					let bestDist = 7;
@@ -2491,7 +2491,9 @@ export function RichEditor({
 							continue;
 						}
 
-						const dist = Math.abs(event.clientY - el.getBoundingClientRect().bottom);
+						const leadShiftPt = Number.parseFloat(el.style.getPropertyValue('--omp-lead-shift') || '0') || 0;
+						const lineBottom = el.getBoundingClientRect().bottom + (leadShiftPt * (96 / 72) * scaleY);
+						const dist = Math.abs(event.clientY - lineBottom);
 						if (dist <= bestDist) {
 							bestDist = dist;
 							hit = el;
@@ -2512,6 +2514,8 @@ export function RichEditor({
 
 					if (editor.current) {
 						const root = editor.current;
+						const rootRect = root.getBoundingClientRect();
+						const scaleY = root.offsetHeight > 0 ? rootRect.height / root.offsetHeight : 1;
 						const blocks = root.querySelectorAll<HTMLElement>('p, div, li, h1, h2, h3, h4, h5, h6');
 						let hitBlock: HTMLElement | null = null;
 						let bestDist = 7;
@@ -2520,7 +2524,9 @@ export function RichEditor({
 								continue;
 							}
 
-							const dist = Math.abs(event.clientY - el.getBoundingClientRect().bottom);
+							const leadShiftPt = Number.parseFloat(el.style.getPropertyValue('--omp-lead-shift') || '0') || 0;
+							const lineBottom = el.getBoundingClientRect().bottom + (leadShiftPt * (96 / 72) * scaleY);
+							const dist = Math.abs(event.clientY - lineBottom);
 							if (dist <= bestDist) {
 								bestDist = dist;
 								hitBlock = el;
@@ -2531,8 +2537,6 @@ export function RichEditor({
 							event.preventDefault();
 							event.stopPropagation();
 							leadingDragCleanupRef.current?.();
-							const rootRect = root.getBoundingClientRect();
-							const scaleY = root.offsetHeight > 0 ? rootRect.height / root.offsetHeight : 1;
 							const rawAttr = Number.parseFloat(hitBlock.getAttribute('data-line-leading') || '');
 							const computedPx = Number.parseFloat(getComputedStyle(hitBlock).lineHeight);
 							const startPt = Number.isFinite(rawAttr) && rawAttr >= 10
@@ -2567,6 +2571,15 @@ export function RichEditor({
 								latestPt = Math.max(10, Math.min(72, Math.round(startPt + deltaPt)));
 								hitBlock.setAttribute('data-line-leading', String(latestPt));
 								hitBlock.style.lineHeight = `${latestPt}pt`;
+								const curFontPx = Number.parseFloat(getComputedStyle(hitBlock).fontSize);
+								const curFontPt = Number.isFinite(curFontPx) && curFontPx > 0 ? (curFontPx * 72) / 96 : baseFontSize;
+								const liveShiftPt = computePaperLeadShiftPt(curFontPt, latestPt);
+								if (liveShiftPt > 0.05) {
+									hitBlock.style.setProperty('--omp-lead-shift', `${liveShiftPt}pt`);
+								} else {
+									hitBlock.style.removeProperty('--omp-lead-shift');
+								}
+
 								setLeadingDragBadge({x: ev.clientX, y: ev.clientY, pt: latestPt});
 							};
 
@@ -2788,6 +2801,7 @@ export function RichEditor({
 				<FillBlankGeneratorModal
 					open={fillGenOpen}
 					baseFontSize={baseFontSize}
+					fontFamily={textStyle?.fontFamily}
 					availableWidthMm={availableWidthMm}
 					question={question}
 					onCancel={() => setFillGenOpen(false)}

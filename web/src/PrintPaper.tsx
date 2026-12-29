@@ -46,7 +46,7 @@ import {
 	type OsdGeometryFiducial,
 } from './OsdOverlay';
 import {sanitizeRichHtml} from './sanitizeRichHtml';
-import {RichEditor, fitLines} from './RichEditor';
+import {RichEditor, fitLines, syncPaperLineAlignment} from './RichEditor';
 import {choiceCenters, compactChoice, formatQuestionRanges} from './objectiveLayout';
 import {analyzeTemplateConflicts, type TemplateConflict} from './sheetConflicts';
 import {
@@ -322,10 +322,7 @@ function computeSubjectiveTextBox(
 	const desiredPad = trimmed ? subjectiveRichTopPadMm(trimmed, fontPt, leadingPt) : 0;
 	const richTopPad = trimmed ? Math.min(desiredPad, Math.max(0, availRichH - textH)) : 0;
 	const pdfTop = r.y + hm.headerTopMm + hm.extraHeightMm + richTopPad;
-	const firstLeadMatch = /data-line-leading=["'](\d+(?:\.\d+)?)["']/i.exec(trimmed);
-	const effectiveFirstLeading = firstLeadMatch ? Math.max(fontPt, Number(firstLeadMatch[1])) : leadingPt;
-	const halfLeadingMm = Math.max(0, (effectiveFirstLeading - fontPt) * 0.5) * (25.4 / 72);
-	const boxY = Math.max(r.y + hm.headerTopMm - 1.2, pdfTop - halfLeadingMm);
+	const boxY = pdfTop;
 	const hasAutoImg = !rcfg.is_auto_cont && !!pmt?.image_asset_id && !rcfg.image_box;
 	const imgReserve = hasAutoImg
 		? Math.min(Math.max(0, r.height - hm.headerTopMm - 2.5 - hm.extraHeightMm), pmt?.image_height ?? 25)
@@ -432,7 +429,7 @@ export function Paper({
 					y: editNote.y,
 					w: Math.max(4, editNote.width),
 					h: Math.max(4, editNote.height),
-					halfLeadingMm: Math.max(0, (activeLeading - activeFontSize) * 0.5) * (25.4 / 72),
+					halfLeadingMm: 0,
 				}
 				: editQ
 					? computeSubjectiveTextBox(value, editQ, editRegion, editing.index, activeFontSize, activeLeading)
@@ -497,13 +494,13 @@ export function Paper({
 	const inlineHostRef = useRef<HTMLDivElement>(null);
 	const [stageWidthPx, setStageWidthPx] = useState(0);
 	const [fitPage, setFitPage] = useState(80);
-	useEffect(() => {
+	useLayoutEffect(() => {
 		const el = stageRef.current;
 		if (!el) {
 			return;
 		}
 
-		const update = () => setStageWidthPx(el.clientWidth);
+		const update = () => setStageWidthPx(el.getBoundingClientRect().width || el.clientWidth);
 		const ro = new ResizeObserver(update);
 		ro.observe(el);
 		update();
@@ -674,7 +671,10 @@ export function Paper({
 
 		const layer = domLayerRef.current;
 		const run = () => {
-			layer.querySelectorAll<HTMLElement>('.rich-editor').forEach(el => fitLines(el));
+			layer.querySelectorAll<HTMLElement>('.rich-editor').forEach(el => {
+				fitLines(el);
+				syncPaperLineAlignment(el);
+			});
 		};
 
 		run();
@@ -2391,7 +2391,6 @@ export function Paper({
 						};
 						const noteFontPt = templateFontSizePt(value, 'note');
 						const noteLeadingPt = value.leading ?? Math.max(noteFontPt, 13);
-						const noteHalfLeadingPx = Math.max(0, (noteLeadingPt - noteFontPt) * 0.5) * (96 / 72);
 						const noteStyle = {
 							fontFamily: templateFontStack(value, 'note'),
 							fontSize: noteFontPt + 'pt',
@@ -2438,7 +2437,7 @@ export function Paper({
 															transform: `scale(${stageScale})`,
 														}}
 													>
-														<div className='rich-editor' style={subStyle} dangerouslySetInnerHTML={{__html: safeHtml}} />
+														<div className='rich-editor paper-rich-content' style={subStyle} dangerouslySetInnerHTML={{__html: safeHtml}} />
 													</div>
 												</div>
 											);
@@ -2476,12 +2475,11 @@ export function Paper({
 												className='paper-text-phys'
 												style={{
 													width: note.width * CSS_PX_PER_MM,
-													height: (note.height * CSS_PX_PER_MM) + noteHalfLeadingPx,
-													marginTop: -noteHalfLeadingPx * stageScale,
+													height: note.height * CSS_PX_PER_MM,
 													transform: `scale(${stageScale})`,
 												}}
 											>
-												<div className='rich-editor' style={noteStyle} dangerouslySetInnerHTML={{__html: safeNoteHtml}} />
+												<div className='rich-editor paper-rich-content' style={noteStyle} dangerouslySetInnerHTML={{__html: safeNoteHtml}} />
 											</div>
 										</div>
 									);

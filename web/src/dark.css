@@ -217,6 +217,18 @@
   background: #0f172a;
   border-color: var(--border-subtle);
 }
+:root[data-theme='dark'] .paper-text-editor .rich-editor,
+:root[data-theme='dark'] .paper-expanded-sheet,
+:root[data-theme='dark'] .paper-expanded-sheet .rich-editor,
+:root[data-theme='dark'] .fill-gen-preview-frame,
+:root[data-theme='dark'] .fill-gen-preview-sheet.rich-editor {
+  background: #ffffff;
+  color: #000000;
+}
+:root[data-theme='dark'] .paper-text-editor.is-static .rich-editor {
+  background: transparent;
+  color: #000000;
+}
 :root[data-theme='dark'] .marking-score-hint.error {
   color: #f87171;
 }

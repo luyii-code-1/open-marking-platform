@@ -1,6 +1,7 @@
 import {
 	Fragment,
 	useEffect,
+	useLayoutEffect,
 	useMemo,
 	useRef,
 	useState,
@@ -35,6 +36,7 @@ import {
 import {Button} from './Button';
 import type {Question} from './api';
 import {
+	DEFAULT_FILL_BLANK_GAP_MM,
 	autoPackBlankRows,
 	buildFillBlankHtml,
 	buildTreeFillBlankHtml,
@@ -59,6 +61,9 @@ import {
 	type SubBlankStyle,
 } from './fillBlankFormat';
 
+import {fitLines, syncPaperLineAlignment} from './paperRichLayout';
+import {sanitizeRichHtml} from './sanitizeRichHtml';
+
 export {buildFillBlankHtml, buildTreeFillBlankHtml, formatSubLabel};
 export type {
 	BlankCard, BlankGroup, BlankRow, BlankTreeConfig, DetectedBlankNumbers, FillBlankConfig, FillBlankItem, SubBlankStyle,
@@ -81,9 +86,12 @@ const GAP_PRESETS = [
 	{label: '30mm', value: 30},
 ];
 
+const CSS_PX_PER_MM = 96 / 25.4;
+
 export function FillBlankGeneratorModal({
 	open,
 	baseFontSize = 9,
+	fontFamily = '"Times New Roman", "OMP Serif", serif',
 	availableWidthMm = 180,
 	question,
 	onCancel,
@@ -91,6 +99,7 @@ export function FillBlankGeneratorModal({
 }: {
 	open: boolean;
 	baseFontSize?: number;
+	fontFamily?: string;
 	availableWidthMm?: number;
 	question?: Pick<Question, 'id' | 'number' | 'group_items'> | null;
 	onCancel: () => void;
@@ -104,8 +113,20 @@ export function FillBlankGeneratorModal({
 	const [resizeHud, setResizeHud] = useState<{x: number; y: number; text: string} | null>(null);
 	const [draggingRowId, setDraggingRowId] = useState<string>('');
 	const initialSnapshotRef = useRef<string>('');
+	const previewStageRef = useRef<HTMLDivElement>(null);
+	const previewSheetRef = useRef<HTMLDivElement>(null);
+	const [previewStageWidth, setPreviewStageWidth] = useState(0);
+	const [previewPhysHeight, setPreviewPhysHeight] = useState(48);
 	const pxPerMm = useMemo(() => Math.min(4.2, Math.max(2.6, 780 / Math.max(60, availableWidthMm))), [availableWidthMm]);
 	const sheetWidthPx = Math.round(availableWidthMm * pxPerMm);
+	const previewPhysWidth = Math.max(120, availableWidthMm * CSS_PX_PER_MM);
+	const previewScale = useMemo(() => {
+		if (previewStageWidth <= 24) {
+			return 1;
+		}
+
+		return Math.min(1, Math.max(0.45, (previewStageWidth - 24) / previewPhysWidth));
+	}, [previewStageWidth, previewPhysWidth]);
 	const rulerTicks = useMemo(() => {
 		const ticks: number[] = [];
 		const step = availableWidthMm > 240 ? 40 : 20;
@@ -145,6 +166,57 @@ export function FillBlankGeneratorModal({
 
 	const labels = useMemo(() => computeTreeLabels(config), [config]);
 	const html = useMemo(() => buildTreeFillBlankHtml(config, baseFontSize), [config, baseFontSize]);
+	const safePreviewHtml = useMemo(() => sanitizeRichHtml(html), [html]);
+
+	useLayoutEffect(() => {
+		if (!open) {
+			return;
+		}
+
+		const stage = previewStageRef.current;
+		if (!stage) {
+			return;
+		}
+
+		const updateWidth = () => setPreviewStageWidth(stage.getBoundingClientRect().width || stage.clientWidth);
+		const ro = new ResizeObserver(updateWidth);
+		ro.observe(stage);
+		updateWidth();
+		return () => ro.disconnect();
+	}, [open]);
+
+	useLayoutEffect(() => {
+		if (!open) {
+			return;
+		}
+
+		const sheet = previewSheetRef.current;
+		if (!sheet) {
+			return;
+		}
+
+		const syncPreview = () => {
+			fitLines(sheet);
+			syncPaperLineAlignment(sheet, baseFontSize, config.lineHeightPt);
+			const nextH = Math.max(32, Math.ceil(Math.max(sheet.scrollHeight, sheet.getBoundingClientRect().height / Math.max(0.1, previewScale))));
+			setPreviewPhysHeight(nextH);
+		};
+
+		syncPreview();
+		let cancelled = false;
+		const onFonts = () => {
+			if (!cancelled) {
+				syncPreview();
+			}
+		};
+
+		void document.fonts?.ready?.then(onFonts).catch(() => {});
+		document.fonts?.addEventListener?.('loadingdone', onFonts);
+		return () => {
+			cancelled = true;
+			document.fonts?.removeEventListener?.('loadingdone', onFonts);
+		};
+	}, [open, safePreviewHtml, baseFontSize, fontFamily, config.lineHeightPt, previewPhysWidth, previewScale]);
 
 	const allCards = useMemo(
 		() => config.groups.flatMap(g => g.rows.flatMap(r => r.cards.map(c => ({group: g, row: r, card: c})))),
@@ -669,6 +741,23 @@ export function FillBlankGeneratorModal({
 									onChange={v => v !== null && setConfig(prev => ({...prev, afterPt: v}))}
 								/>
 							</span>
+
+							<span className='fill-gen-spacing-item'>
+								<Tooltip title='同行相邻填空或文字之间的默认水平间隔'>
+									<strong>横向间隔</strong>
+								</Tooltip>
+								<InputNumber
+									size='small'
+									min={0}
+									max={60}
+									step={0.5}
+									style={{width: 92}}
+									addonAfter='mm'
+									aria-label='横向间隔'
+									value={config.itemGapMm ?? DEFAULT_FILL_BLANK_GAP_MM}
+									onChange={v => v !== null && setConfig(prev => ({...prev, itemGapMm: v}))}
+								/>
+							</span>
 						</Space>
 
 						<Space wrap size={4}>
@@ -684,9 +773,6 @@ export function FillBlankGeneratorModal({
 							))}
 						</Space>
 					</div>
-					<Typography.Text type='secondary' style={{fontSize: 12}}>
-						提示：如需调整同行元素之间的间距，点击行内「+ 空白占位」添加可拖动、可拉宽的空白占位卡片。
-					</Typography.Text>
 				</div>
 
 				<div className='fill-tree-paper' aria-label='树状填空卡片编辑区'>
@@ -754,8 +840,12 @@ export function FillBlankGeneratorModal({
 													? <span className='fill-visual-prefix' style={{fontSize: `${baseFontSize}pt`}}>{group.titlePrefix}</span>
 													: config.hangIndent && <span className='fill-tree-row-indent' title='自动悬挂缩进' />
 											)}
-											{row.cards.map(card => {
+											{row.cards.map((card, cardIdx) => {
 												const kind = card.kind || 'question';
+												const nextKind = cardIdx < row.cards.length - 1 ? (row.cards[cardIdx + 1]?.kind || 'question') : null;
+												const autoGapMm = nextKind && kind !== 'gap' && nextKind !== 'gap'
+													? (card.gapAfterMm ?? config.itemGapMm ?? DEFAULT_FILL_BLANK_GAP_MM)
+													: 0;
 												const cardLabel = labels.get(card.id) || '';
 												const isSel = selectedEntry?.card.id === card.id;
 												const visualPx = Math.max(
@@ -832,6 +922,13 @@ export function FillBlankGeneratorModal({
 																		</>
 																	)}
 														</div>
+														{autoGapMm > 0 && (
+															<span
+																className='fill-visual-auto-gap'
+																style={{width: Math.max(6, Math.round(autoGapMm * pxPerMm))}}
+																aria-hidden='true'
+															/>
+														)}
 													</Fragment>
 												);
 											})}
@@ -1037,6 +1134,43 @@ export function FillBlankGeneratorModal({
 					);
 				})()}
 
+				<div className='fill-gen-preview-wrap'>
+					<div className='fill-gen-preview-head'>
+						<Text strong style={{fontSize: 12.5}}>实时预览</Text>
+						<Text type='secondary' style={{fontSize: 11.5}}>
+							纸宽 {Math.round(availableWidthMm)} mm · 预计高约 {approxHeightMm} mm
+						</Text>
+					</div>
+					<div ref={previewStageRef} className='fill-gen-preview-stage'>
+						<div
+							className='fill-gen-preview-frame'
+							style={{
+								width: Math.round(previewPhysWidth * previewScale),
+								height: Math.round(previewPhysHeight * previewScale),
+							}}
+						>
+							<div
+								className='fill-gen-preview-phys'
+								style={{
+									width: previewPhysWidth,
+									transform: `scale(${previewScale})`,
+								}}
+							>
+								<div
+									ref={previewSheetRef}
+									className='rich-editor paper-rich-content fill-gen-preview-sheet'
+									style={{
+										fontFamily,
+										fontSize: `${baseFontSize}pt`,
+										lineHeight: `${config.lineHeightPt}pt`,
+									}}
+									dangerouslySetInnerHTML={{__html: safePreviewHtml}}
+								/>
+							</div>
+						</div>
+					</div>
+				</div>
+
 				<div className='fill-visual-sheet-meta'>
 					<div className='fill-visual-ruler' style={{width: sheetWidthPx, maxWidth: '100%'}}>
 						{rulerTicks.map(mm => (
@@ -1045,9 +1179,6 @@ export function FillBlankGeneratorModal({
 							</span>
 						))}
 					</div>
-					<Text type='secondary' style={{fontSize: 11.5}}>
-						纸面宽 {Math.round(availableWidthMm)} mm · 预计高约 {approxHeightMm} mm · 直接拖动卡片排序、拖右端柄调宽度、拖行底虚线调行高
-					</Text>
 				</div>
 				{resizeHud && (
 					<div className='rich-leading-drag-badge' style={{left: resizeHud.x + 14, top: resizeHud.y - 14}}>

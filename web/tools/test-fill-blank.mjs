@@ -41,9 +41,12 @@ assert.equal(
 )
 
 const init = createInitialBlankTree({ number: 17 }, 180, 8)
-assert.equal(init.itemGapMm, 0)
+assert.equal(init.itemGapMm, 8)
 
-// Draggable gap placeholder cards render inline gaps without consuming question numbers
+const defaultHtml = buildTreeFillBlankHtml(init, 8)
+assert.ok(defaultHtml.includes('data-inline-gap="8"'), 'Default adjacent blanks should emit 8mm horizontal gap')
+
+// Draggable gap placeholder cards render inline gaps without consuming question numbers or doubling default gap
 const c1 = makeBlankCard(20)
 const g1 = makeGapCard(15)
 const c2 = makeBlankCard(20)
@@ -71,6 +74,7 @@ assert.deepEqual(extractBlankTreeQuestionNumbers(cfg).numbers, ['17.1', '17.2', 
 const html = buildTreeFillBlankHtml(cfg, 8)
 assert.ok(html.includes('data-inline-gap="15"'), 'Gap card 1 should emit 15mm inline gap')
 assert.ok(html.includes('data-inline-gap="6"'), 'Gap card 2 should emit 6mm inline gap')
+assert.ok(!html.includes('data-inline-gap="8"'), 'Explicit gap cards should not double up with default itemGapMm')
 
 // Auto-pack accounts for gap card widths
 const wideGapPacked = autoPackBlankRows(

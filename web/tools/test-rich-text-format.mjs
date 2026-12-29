@@ -134,4 +134,15 @@ const reflowed = applyAutoFormat(singleLongPara, { fontSize: 9, availableWidthMm
 assert.ok((reflowed.match(/<p\b/g) || []).length >= 2, 'overflowing 22-32 paragraph should split into multiple rows')
 assert.match(reflowed, /27\.&nbsp;<span[^>]*data-answer-line="24"/)
 
+const layoutUrl = await loadTsModule('../src/paperRichLayout.ts')
+const { computePaperLeadShiftPt } = await import(layoutUrl)
+assert.equal(computePaperLeadShiftPt(8, 30), 9.8)
+assert.equal(computePaperLeadShiftPt(8, 18), 3.8)
+assert.equal(computePaperLeadShiftPt(13, 13), 0)
+assert.equal(computePaperLeadShiftPt(13, 30), 6.55)
+
+const typoUrl = await loadTsModule('../src/templateTypography.ts', { "'./richTextFormat'": `'${formatUrl}'` })
+const { subjectiveRichTopPadMm: typoTopPad } = await import(typoUrl)
+assert.equal(typoTopPad('<p data-line-leading="30"><span data-answer-line="26">&nbsp;</span></p>', 8, 18), 1.94)
+
 console.log('Rich text formatting & smart layout passed: embedded font mapping, safe colors/units, enclosed text, undo/redo, auto-indent, auto-format, and smart recognition')
